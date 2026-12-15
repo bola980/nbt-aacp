@@ -404,7 +404,10 @@ static int request(int s, unsigned ecu, const unsigned char *uds, int udslen, un
 {
     unsigned char req[64], body[RX_CAP];
     long long deadline;
-    int len = 2 + udslen;
+    int len;
+    if (!uds || !ans || udslen < 0 || udslen > (int)sizeof(req) - 8 || cap < 0)
+        return -2;
+    len = 2 + udslen;
     req[0] = 0; req[1] = 0; req[2] = (unsigned char)(len >> 8); req[3] = (unsigned char)len;
     req[4] = 0x00; req[5] = 0x01; req[6] = TESTER; req[7] = (unsigned char)ecu;
     memcpy(req + 8, uds, (size_t)udslen);

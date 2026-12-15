@@ -1056,6 +1056,8 @@ static void sli_ensure_thread(void)
 
 static void sli_on_nal(const uint8_t* nal, size_t len)
 {
+    if (!nal || len < 4)
+        return;
     const size_t head = nal[2] == 1 ? 3 : 4;
     if (len <= head)
         return;
@@ -1150,7 +1152,8 @@ static void sli_on_sw_frame(const AVFrame* f)
     }
     const int w = f->width & ~1;
     const int h = shown_rows(f->height) & ~1;
-    if (w < 400 || w > SLI_MAX_W || h < 240 || h > SLI_MAX_H)
+    if (w < 400 || w > SLI_MAX_W || h < 240 || h > SLI_MAX_H ||
+        f->linesize[0] < w || f->linesize[1] < w / 2 || f->linesize[2] < w / 2)
         return;
     sli_ensure_thread();
     if (!g_sli.thread_up || pthread_mutex_trylock(&g_sli.lock) != 0)
