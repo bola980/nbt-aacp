@@ -466,7 +466,6 @@ long mono_s() { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (lo
 void launchService() {
     long t=mono_s();
     if(g_lastLaunch&&t-g_lastLaunch<30)return;
-    g_lastLaunch=t;
     char boot[160];slotPath("boot.sh",boot,sizeof(boot));   // the slot's own (2026-12-06)
     if(access(boot,R_OK)!=0)return;
     int nul=open("/dev/null",O_RDWR);
@@ -480,7 +479,7 @@ void launchService() {
     sigemptyset(&inh.sigmask);
     char* argv[]={(char*)"/bin/sh",boot,0};
     char* envp[]={(char*)"PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/sys/bin",0};
-    spawn("/bin/sh",3,fdmap,&inh,argv,envp);
+    if(spawn("/bin/sh",3,fdmap,&inh,argv,envp)>=0)g_lastLaunch=t;   // rate-limit only a launch that happened
     close(nul);
 }
 void plog(const char* what,int a);
@@ -857,9 +856,11 @@ const char* const kTripNames[]={"driving.averageConsumption","driving.averageSpe
     "sensors.battery"};
 const int kTrips=sizeof(kTripNames)/sizeof(kTripNames[0]);
 char g_trip[kTrips][160];
+long long g_tripMs[kTrips];   // wall ms of each CDS value, for GPS field-age gating
 bool g_tripLogged[kTrips];
 template<int I> bool onTrip(void*,const bmw::BasicString<unsigned short>& v){
     cdsText(v,g_trip[I],sizeof(g_trip[I]));
+    { struct timespec t; clock_gettime(CLOCK_REALTIME,&t); g_tripMs[I]=(long long)t.tv_sec*1000+t.tv_nsec/1000000; }
     if(!g_tripLogged[I]){
         g_tripLogged[I]=true;
         char line[220];snprintf(line,sizeof(line),"CDS %s = '%s' (first value)",kTripNames[I],g_trip[I]);
@@ -879,6 +880,7 @@ bool (*const kTripFns[kTrips])(void*,const bmw::BasicString<unsigned short>&)={&
 // Used when "Use car GPS (Android Auto)" is ticked in Advanced (flag car-gps-on).
 char g_gpsPosJson[160] = "", g_gpsExtJson[160] = "";
 long long g_gpsPosMs = 0;   // wall-clock ms when the current GPSPosition was received: the fix time
+long long g_gpsExtMs = 0;   // same for GPSExtendedInfo (heading/altitude/accuracy cache age)
 bool g_gpsPosLogged = false, g_gpsExtLogged = false;
 
 static double absD(double x) { return x < 0.0 ? -x : x; }
@@ -914,12 +916,12 @@ void writeGpsFile() {
 
     int speedE3 = -1;
     double kmh = 0;
-    if (g_trip[6][0] && parseJsonNum(g_trip[6], "speedActual", &kmh) && kmh >= 0.0 && kmh <= 400.0)
+    if (g_trip[6][0] && g_gpsPosMs - g_tripMs[6] <= 3000 && parseJsonNum(g_trip[6], "speedActual", &kmh) && kmh >= 0.0 && kmh <= 400.0)
         speedE3 = (int)(kmh * (1000.0 / 3.6) + 0.5);
 
     int bearingE6 = 0, hasBearing = 0;
     double heading = 0;
-    if (g_gpsExtJson[0] && parseJsonNum(g_gpsExtJson, "heading", &heading) && heading >= 0.0 && heading <= 360.0) {
+    if (g_gpsExtJson[0] && g_gpsPosMs - g_gpsExtMs <= 3000 && parseJsonNum(g_gpsExtJson, "heading", &heading) && heading >= 0.0 && heading <= 360.0) {
         // BMW CDS GPSExtendedInfo.heading is counter-clockwise (0 = North, 90 = West); convert to clockwise compass
         double cw = 360.0 - heading;
         while (cw >= 360.0) cw -= 360.0;
@@ -930,7 +932,7 @@ void writeGpsFile() {
 
     int altE2 = 0, hasAlt = 0;
     double alt = 0;
-    if (g_gpsExtJson[0] && parseJsonNum(g_gpsExtJson, "altitude", &alt) && alt > -500.0 && alt < 9000.0) {
+    if (g_gpsExtJson[0] && g_gpsPosMs - g_gpsExtMs <= 3000 && parseJsonNum(g_gpsExtJson, "altitude", &alt) && alt > -500.0 && alt < 9000.0) {
         altE2 = (int)(alt * 100.0 + (alt >= 0 ? 0.5 : -0.5));
         hasAlt = 1;
     }
@@ -938,7 +940,7 @@ void writeGpsFile() {
     // Accuracy only when the car reports it in metres; unknown stays -1, never a fabricated value.
     int accuracyE3 = -1;
     double acc = 0;
-    if (g_gpsExtJson[0] && (parseJsonNum(g_gpsExtJson, "accuracy", &acc) ||
+    if (g_gpsExtJson[0] && g_gpsPosMs - g_gpsExtMs <= 3000 && (parseJsonNum(g_gpsExtJson, "accuracy", &acc) ||
                             parseJsonNum(g_gpsExtJson, "horizontalAccuracy", &acc) ||
                             parseJsonNum(g_gpsExtJson, "positionAccuracy", &acc)) &&
         acc >= 0.0 && acc <= 1000.0)
@@ -976,6 +978,8 @@ bool onGpsPos(void*, const bmw::BasicString<unsigned short>& v) {
 
 bool onGpsExt(void*, const bmw::BasicString<unsigned short>& v) {
     cdsText(v, g_gpsExtJson, sizeof(g_gpsExtJson));
+    { struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
+      g_gpsExtMs = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
     if (!g_gpsExtLogged) {
         g_gpsExtLogged = true;
         plog("CDS navigation.GPSExtendedInfo: first update received", 0);
@@ -2451,7 +2455,7 @@ bool spawnClusterJob(int job) {
              "%s"
              "slay nbt_cluster >/dev/null 2>&1; sleep 1; slay -f nbt_cluster >/dev/null 2>&1; "
              "gen_ok || exit 0; "
-             "mkdir -p $R && cp \"$S\" $R/nbt_cluster 2>/dev/null && chmod 700 $R/nbt_cluster 2>/dev/null; "
+             "mkdir -p $R && cp \"$S\" $R/nbt_cluster.new.$GEN 2>/dev/null && chmod 700 $R/nbt_cluster.new.$GEN 2>/dev/null && mv $R/nbt_cluster.new.$GEN $R/nbt_cluster 2>/dev/null; "
              "C=$R/nbt_cluster; test -x $C || C=\"$S\"; "
              "CL=%s; CLX=''; "
              "if test -f $P/cluster-layout; then read _ CL2 _ < $P/cluster-layout; "
