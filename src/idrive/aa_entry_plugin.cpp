@@ -26,6 +26,7 @@
 // TextID(unsigned) = ID(id, 0x28) (libCoreFramework.A.so); focusEvent/parentId are known to this HmiMain3D.
 #include "nbt_image_abi.hpp"
 #include "pdc_state.hpp"
+#include "cluster_lifecycle.hpp"
 #include <fcntl.h>
 #include <errno.h>
 #include <unistd.h>
@@ -2284,6 +2285,8 @@ const char* const kClusterLabels[] = {
 const int kClusterCount = 5;
 int g_clusterIdx = 0;
 bool g_hudDemoRunning = false;
+clife::Lifecycle g_clusterLife;   // the one nbt_cluster lifecycle, see spawnClusterJob
+unsigned g_demoGen = 0, g_scanGen = 0;   // generation of the running demo/scan job
 bmw::PluginApp* g_clusterApp = 0;
 
 void syncClusterLabel() {
@@ -2316,6 +2319,7 @@ public:
         active = false;
         if (!g_clusterApp || g_stopping || !g_hudDemoRunning) return;
         if (access(kHudDemoDone, F_OK) == 0 || mono_s() - started > 42) {
+            g_clusterLife.finish(g_demoGen);
             g_hudDemoRunning = false;
             g_clusterApp->updateModel(kHudDemoModel, "Test HUD demo (30 s)");
             return;
@@ -2326,9 +2330,38 @@ public:
 };
 HudDemoPoll g_hudDemoPoll;
 
-void spawnClusterRestart(bool runDemo) {
+// One serialized lifecycle for every nbt_cluster restart (cluster_lifecycle.hpp): layout change, demo
+// and scan all mint a generation, write it to kClusterGenFile, and spawn one shell script that checks
+// the file at every checkpoint. Only the latest generation may slay or start anything, so a demo or
+// scan script can never resurrect an old layout, and the final restart always respects cluster-off,
+// the swap-text word and the hud-6wa flag exactly as the boot script does. Spawn is checked: on
+// failure nothing was touched and the caller rolls its state back.
+const char* const kClusterGenFile = "/fs/ram3/nbt-cluster.gen";
+
+bool writeClusterGen(unsigned gen) {
+    FILE* f = fopen(kClusterGenFile, "w");
+    if (!f) return false;
+    fprintf(f, "%u\n", gen);
+    fclose(f);
+    return true;
+}
+
+// Returns false when the spawn failed and nothing changed; the lifecycle and generation file are
+// rolled back so the previously running script stays current.
+bool spawnClusterJob(int job) {
+    const int prevJob = g_clusterLife.runningJob;
+    const bool prevBusy = g_clusterLife.busy;
+    const unsigned gen = g_clusterLife.begin(job);
+    if (!writeClusterGen(gen)) {
+        g_clusterLife.rollback(gen, prevJob, prevBusy);
+        return false;
+    }
     int nul = open("/dev/null", O_RDWR);
-    if (nul < 0) return;
+    if (nul < 0) {
+        g_clusterLife.rollback(gen, prevJob, prevBusy);
+        writeClusterGen(g_clusterLife.generation);
+        return false;
+    }
     int fdmap[3] = { nul, nul, nul };
     struct inheritance inh;
     memset(&inh, 0, sizeof(inh));
@@ -2338,56 +2371,98 @@ void spawnClusterRestart(bool runDemo) {
     sigemptyset(&inh.sigmask);
     char src[160];
     slotPath("nbt_cluster", src, sizeof(src));
-    char cmd[1280];
-    if (runDemo) {
-        snprintf(cmd, sizeof(cmd),
-                 "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
-                 "P=/var/opt/hmi/data/rw/NbtAndroidAutoRT; S=\"%s\"; R=/fs/ram3/nbt-aa-native; "
-                 "touch /fs/ram3/nbt-hud-demo.stop; "
-                 "slay nbt_cluster >/dev/null 2>&1; sleep 1; slay -f nbt_cluster >/dev/null 2>&1; "
-                 "rm -f /fs/ram3/nbt-hud-demo.stop %s; "
-                 "mkdir -p $R && cp \"$S\" $R/nbt_cluster 2>/dev/null && chmod 700 $R/nbt_cluster 2>/dev/null; "
-                 "C=$R/nbt_cluster; test -x $C || C=\"$S\"; "
-                 "HG=''; if test -f $P/hud-6wa; then read HG _ < $P/hud-6wa; fi; "
-                 "if test -n \"$HG\"; then "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout %s --hud \"$HG\" --demo --seconds 30 >/fs/ram3/nbt-cluster-demo.log 2>&1; "
-                 "else "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout %s --demo --seconds 30 >/fs/ram3/nbt-cluster-demo.log 2>&1; "
-                 "fi; "
-                 "echo done > %s; "
-                 "test -f /fs/ram3/nbt-hud-demo.stop || LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout %s >/fs/ram3/nbt-cluster.log 2>&1 &",
-                 src, kHudDemoDone, kClusterLayouts[g_clusterIdx], kClusterLayouts[g_clusterIdx], kHudDemoDone, kClusterLayouts[g_clusterIdx]);
-    } else {
-        snprintf(cmd, sizeof(cmd),
-                 "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
-                 "P=/var/opt/hmi/data/rw/NbtAndroidAutoRT; S=\"%s\"; R=/fs/ram3/nbt-aa-native; "
-                 "touch /fs/ram3/nbt-hud-demo.stop; echo stop > %s; "
-                 "slay nbt_cluster >/dev/null 2>&1; sleep 1; slay -f nbt_cluster >/dev/null 2>&1; "
-                 "mkdir -p $R && cp \"$S\" $R/nbt_cluster 2>/dev/null && chmod 700 $R/nbt_cluster 2>/dev/null; "
-                 "C=$R/nbt_cluster; test -x $C || C=\"$S\"; "
-                 "HG=''; if test -f $P/hud-6wa; then read HG _ < $P/hud-6wa; fi; "
-                 "if test -n \"$HG\"; then "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout %s --hud \"$HG\" >/fs/ram3/nbt-cluster.log 2>&1 & "
-                 "else "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout %s >/fs/ram3/nbt-cluster.log 2>&1 & "
-                 "fi",
-                 src, kHudDemoDone, kClusterLayouts[g_clusterIdx], kClusterLayouts[g_clusterIdx]);
-    }
+    const char* jobBody =
+        job == clife::kJobDemo
+            ? "rm -f /fs/ram3/nbt-hud-demo.stop; gen_ok || exit 0; "
+              "if test -n \"$HG\"; then "
+              "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout $CL $CLX --hud \"$HG\" --demo --seconds 30 >/fs/ram3/nbt-cluster-demo.log 2>&1; "
+              "else "
+              "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout $CL $CLX $HA --demo --seconds 30 >/fs/ram3/nbt-cluster-demo.log 2>&1; "
+              "fi; "
+              "gen_ok && echo done > /fs/ram3/nbt-hud-demo.done; "
+              "test -f /fs/ram3/nbt-hud-demo.stop || start_normal; "
+        : job == clife::kJobScan
+            ? "gen_ok || exit 0; "
+              "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --scan 2>&1 "
+              "| grep '^\\[scan\\] 0x' > /fs/ram3/nbt-scan.txt; "
+              "gen_ok && echo $? > /fs/ram3/nbt-scan.done; "
+              "start_normal; "
+            : "start_normal; ";
+    char cmd[2560];
+    snprintf(cmd, sizeof(cmd),
+             "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
+             "P=/var/opt/hmi/data/rw/NbtAndroidAutoRT; S=\"%s\"; R=/fs/ram3/nbt-aa-native; GEN=%u; "
+             "gen_ok() { test \"$(cat /fs/ram3/nbt-cluster.gen 2>/dev/null)\" = \"$GEN\"; }; "
+             "gen_ok || exit 0; "
+             "touch /fs/ram3/nbt-hud-demo.stop; "
+             "%s"
+             "slay nbt_cluster >/dev/null 2>&1; sleep 1; slay -f nbt_cluster >/dev/null 2>&1; "
+             "gen_ok || exit 0; "
+             "mkdir -p $R && cp \"$S\" $R/nbt_cluster 2>/dev/null && chmod 700 $R/nbt_cluster 2>/dev/null; "
+             "C=$R/nbt_cluster; test -x $C || C=\"$S\"; "
+             "CL=%s; CLX=''; "
+             "if test -f $P/cluster-layout; then read _ CL2 _ < $P/cluster-layout; "
+             "test \"$CL2\" = swap -o \"$CL2\" = --swap-text && CLX=--swap-text; fi; "
+             "HA=''; HG=''; "
+             "if test -e $P/hud-6wa; then HA=--6wa-hud; read HG < $P/hud-6wa; fi; "
+             "start_normal() { "
+             "gen_ok || return; "
+             "test -e $P/cluster-off && return; "
+             "if test -n \"$HG\"; then "
+             "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout $CL $CLX --hud \"$HG\" >/fs/ram3/nbt-cluster.log 2>&1 & "
+             "else "
+             "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout $CL $CLX $HA >/fs/ram3/nbt-cluster.log 2>&1 & "
+             "fi; }; "
+             "%s",
+             src, gen,
+             job == clife::kJobDemo ? "" : "echo stop > /fs/ram3/nbt-hud-demo.done; ",
+             kClusterLayouts[g_clusterIdx], jobBody);
     char* argv[] = { (char*)"/bin/sh", (char*)"-c", cmd, 0 };
-    spawn("/bin/sh", 3, fdmap, &inh, argv, environ);
+    const bool ok = spawn("/bin/sh", 3, fdmap, &inh, argv, environ) >= 0;
     close(nul);
+    if (!ok) {
+        g_clusterLife.rollback(gen, prevJob, prevBusy);
+        writeClusterGen(g_clusterLife.generation);
+        plog("cluster job spawn failed", job);
+        return false;
+    }
+    if (job == clife::kJobDemo) g_demoGen = gen;
+    if (job == clife::kJobScan) g_scanGen = gen;
+    return true;
 }
 
 bool clusterAction(void*, const bmw::Parcel&) {
+    const int prevIdx = g_clusterIdx;
+    // preserve the swap-text second word the boot script and spawnClusterJob read
+    char prevLayout[64] = "", swapWord[32] = "";
+    FILE* rf = fopen(kClusterLayoutFile, "r");
+    if (rf) {
+        if (fgets(prevLayout, sizeof(prevLayout), rf)) {
+            char first[32] = "";
+            if (sscanf(prevLayout, "%31s %31s", first, swapWord) < 2) swapWord[0] = 0;
+        }
+        fclose(rf);
+    }
     g_clusterIdx = (g_clusterIdx + 1) % kClusterCount;
     FILE* f = fopen(kClusterLayoutFile, "w");
-    if (f) { fprintf(f, "%s\n", kClusterLayouts[g_clusterIdx]); fclose(f); }
+    if (f) {
+        if (swapWord[0]) fprintf(f, "%s %s\n", kClusterLayouts[g_clusterIdx], swapWord);
+        else fprintf(f, "%s\n", kClusterLayouts[g_clusterIdx]);
+        fclose(f);
+    }
+    if (!spawnClusterJob(clife::kJobNormal)) {
+        // nothing was restarted: put the layout selection back as it was
+        g_clusterIdx = prevIdx;
+        FILE* bf = fopen(kClusterLayoutFile, "w");
+        if (bf) { fputs(prevLayout[0] ? prevLayout : kClusterLayouts[prevIdx], bf); fclose(bf); }
+        if (g_clusterApp) g_clusterApp->updateModel(kClusterModel, kClusterLabels[g_clusterIdx]);
+        return true;
+    }
     g_hudDemoRunning = false;
     if (g_clusterApp) {
         g_clusterApp->updateModel(kClusterModel, kClusterLabels[g_clusterIdx]);
         g_clusterApp->updateModel(kHudDemoModel, "Test HUD demo (30 s)");
     }
-    spawnClusterRestart(false);
     plog("cluster layout changed", g_clusterIdx);
     return true;
 }
@@ -2449,15 +2524,15 @@ bool hudCycleAction(void* self, const bmw::Parcel&) {
 bool hudDemoAction(void*, const bmw::Parcel&) {
     if (!g_clusterApp || g_stopping) return true;
     if (g_hudDemoRunning) {
+        if (!spawnClusterJob(clife::kJobNormal)) return true;   // demo still running, state unchanged
         g_hudDemoRunning = false;
         g_clusterApp->updateModel(kHudDemoModel, "Test HUD demo (30 s)");
-        spawnClusterRestart(false);
         plog("hud demo stopped", g_clusterIdx);
     } else {
         unlink(kHudDemoDone);
+        if (!spawnClusterJob(clife::kJobDemo)) return true;     // nothing started, state unchanged
         g_hudDemoRunning = true;
         g_clusterApp->updateModel(kHudDemoModel, "Stop HUD demo (running...)");
-        spawnClusterRestart(true);
         g_hudDemoPoll.start();
         plog("hud demo started (30 s)", g_clusterIdx);
     }
@@ -2566,15 +2641,17 @@ public:
     void start() { started = mono_s(); if (!active && g_scanApp && !g_stopping) { active = true; g_scanApp->post(this, 500); } }
     virtual void run() {
         active = false;
-        if (!g_scanApp || g_stopping) { g_scanRunning = false; return; }
+        if (!g_scanApp || g_stopping) { g_clusterLife.finish(g_scanGen); g_scanRunning = false; return; }
         int fd = open(kScanDone, O_RDONLY);
         if (fd < 0) {
             if (mono_s() - started < 150) { active = true; g_scanApp->post(this, 500); return; }
+            g_clusterLife.finish(g_scanGen);
             g_scanRunning = false;
             g_scanView.setText("Timeout scanning HUD IDs", "[ Scan again ]");
             return;
         }
         close(fd);
+        g_clusterLife.finish(g_scanGen);
         g_scanRunning = false;
         static char buf[8192];
         static char formatted[8192];
@@ -2598,44 +2675,17 @@ ScanPoll g_scanPoll;
 
 void startHudScan() {
     if (!g_scanApp || g_stopping || g_scanRunning) return;
-    g_scanRunning = true;
     for (int i = 0; i < kScrollRows; ++i) g_scanView.shownVisible[i] = -1;
-    g_scanView.setText("Scanning HUD IDs (20-45s) ...", 0);
     unlink(kScanDone);
     unlink(kScanOut);
-    int nul = open("/dev/null", O_RDWR);
-    if (nul >= 0) {
-        int fdmap[3] = { nul, nul, nul };
-        struct inheritance inh;
-        memset(&inh, 0, sizeof(inh));
-        inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
-        inh.pgroup = SPAWN_NEWPGROUP;
-        sigfillset(&inh.sigdefault);
-        sigemptyset(&inh.sigmask);
-        char src[160];
-        slotPath("nbt_cluster", src, sizeof(src));
-        char cmd[1024];
-        snprintf(cmd, sizeof(cmd),
-                 "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
-                 "P=/var/opt/hmi/data/rw/NbtAndroidAutoRT; S=\"%s\"; R=/fs/ram3/nbt-aa-native; "
-                 "slay nbt_cluster >/dev/null 2>&1; sleep 1; slay -f nbt_cluster >/dev/null 2>&1; "
-                 "mkdir -p $R && cp \"$S\" $R/nbt_cluster 2>/dev/null && chmod 700 $R/nbt_cluster 2>/dev/null; "
-                 "C=$R/nbt_cluster; test -x $C || C=\"$S\"; "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --scan 2>&1 "
-                 "| grep '^\\[scan\\] 0x' > /fs/ram3/nbt-scan.txt; "
-                 "echo $? > /fs/ram3/nbt-scan.done; "
-                 "L=auto; LX=''; "
-                 "if test -f $P/cluster-layout; then "
-                 "read L L2 _ < $P/cluster-layout; "
-                 "case \"$L\" in auto|6wa|6wb|hud-f15|hud-f11) ;; *) L=auto ;; esac; "
-                 "test \"$L2\" = swap -o \"$L2\" = --swap-text && LX=--swap-text; "
-                 "fi; "
-                 "LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib $C --layout $L $LX >/fs/ram3/nbt-cluster.log 2>&1 &",
-                 src);
-        char* argv[] = { (char*)"/bin/sh", (char*)"-c", cmd, 0 };
-        spawn("/bin/sh", 3, fdmap, &inh, argv, environ);
-        close(nul);
+    if (!spawnClusterJob(clife::kJobScan)) {
+        g_scanView.setText("Scan could not start", "[ Scan again ]");
+        return;
     }
+    g_scanRunning = true;
+    g_hudDemoRunning = false;
+    if (g_clusterApp) g_clusterApp->updateModel(kHudDemoModel, "Test HUD demo (30 s)");
+    g_scanView.setText("Scanning HUD IDs (20-45s) ...", 0);
     g_scanPoll.start();
 }
 
