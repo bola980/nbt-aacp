@@ -26,6 +26,7 @@
 #include "hud_rgb_renderer.hpp"
 #include <algorithm>
 #include <ctype.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -2427,6 +2428,15 @@ int main(int argc, char** argv) {
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
+    // Singleton: two instances fight over the same HUDTerminal instances. The lock fd stays open for
+    // the process lifetime; a second instance exits instead of drawing over the first.
+    {
+        static int lockFd = open("/fs/ram3/nbt-cluster.lock", O_RDWR | O_CREAT, 0644);
+        if (lockFd >= 0 && lockf(lockFd, F_TLOCK, 0) != 0) {
+            printf("[cluster] another nbt_cluster is running, exiting\n");
+            return 4;
+        }
+    }
     if (!g_most.setTap(&onMsg, NULL) || !g_most.start("NBTPROJ_CLUSTER")) return 3;
     for (int w = 0; w < 50 && g_most.state() != nbt::most::kUp && !g_stop; ++w) usleep(100000);
     if (g_most.state() != nbt::most::kUp) { printf("[cluster] MOST link not up\n"); return 3; }
