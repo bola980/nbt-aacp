@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hud_settings.hpp - HUD & Cluster settings shared by the iDrive plugin (writer) and nbt_cluster (reader).
 //
 // The plugin persists choices as files in the package directory, absent file = default, exactly like every
@@ -64,6 +65,26 @@ inline SignMode parseSigns(const std::string& fileText) {
 // the other surface so it stays clean even when the car setting points the other way.
 inline bool drawHud(const Settings& s) { return s.routing != kClusterOnly; }
 inline bool drawCluster(const Settings& s) { return s.routing != kHudOnly; }
+
+// The surface decision for one routing choice on one car. haveCluster / haveHud say which renderers
+// actually exist in this layout (probed, never assumed): a 6WA with HUD mirror has both buffer pairs, a
+// 6WB with a windscreen HUD has the cluster renderer plus the dedicated HUD renderer when its fields
+// answer the probe, a plain 6WB or a dedicated-HUD-only layout has one. An explicit choice for a surface
+// the car does not have yields kActiveNone: guidance is suppressed rather than drawn on the surface the
+// driver asked to keep clean. followCar yields kActiveBoth only where the car itself gates the two pairs
+// (6WA mirror, followBoth); where both renderers exist but no car gating is known (6WB plus dedicated
+// HUD) followCar keeps the layout's primary surface, which is the pre-settings behaviour.
+enum ActiveSurface { kActiveNone = 0, kActiveCluster = 1, kActiveHud = 2, kActiveBoth = 3 };
+inline ActiveSurface activeSurface(Routing routing, bool haveCluster, bool haveHud,
+                                   bool primaryHud, bool followBoth) {
+    if (routing == kHudOnly) return haveHud ? kActiveHud : kActiveNone;
+    if (routing == kClusterOnly) return haveCluster ? kActiveCluster : kActiveNone;
+    if (haveCluster && haveHud && followBoth) return kActiveBoth;
+    if (primaryHud) return haveHud ? kActiveHud : (haveCluster ? kActiveCluster : kActiveNone);
+    return haveCluster ? kActiveCluster : (haveHud ? kActiveHud : kActiveNone);
+}
+inline bool surfaceHasCluster(ActiveSurface a) { return a == kActiveCluster || a == kActiveBoth; }
+inline bool surfaceHasHud(ActiveSurface a) { return a == kActiveHud || a == kActiveBoth; }
 
 // The alert to display after the per-class toggles: a hidden class shows nothing.
 inline int visibleAlert(const Settings& s, int alert) {

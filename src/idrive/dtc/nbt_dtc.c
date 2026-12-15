@@ -45,6 +45,8 @@
 #define sock_close close
 #endif
 
+#include "hsfz_ident.h"
+
 #define TESTER 0xF4
 #define GATEWAY_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/gateway"
 #define RAM_GW_CACHE "/fs/ram3/nbt-zgw-ip"
@@ -117,16 +119,6 @@ static const char *unit_short_name(unsigned addr)
     for (i = 0; i < N_UNITS; ++i)
         if (kUnits[i].addr == addr) return kUnits[i].short_name;
     return "ECU";
-}
-
-static int is_self_hu_ident(const unsigned char *buf, int n)
-{
-    int i;
-    for (i = 0; i + 9 <= n; ++i) {
-        if (memcmp(buf + i, "DIAGADR63", 9) == 0) return 1;
-        if (i + 10 <= n && memcmp(buf + i, "DIAG_ADR63", 10) == 0) return 1;
-    }
-    return 0;
 }
 
 struct local_iface {
@@ -219,7 +211,8 @@ static int discover_bound(unsigned int bind_addr, unsigned int dest_addr, int wa
         len = sizeof(from);
         r = (int)recvfrom(s, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &len);
         if (r <= 0) break;
-        if (!is_own_ip(from.sin_addr.s_addr) && !is_self_hu_ident(buf, r)) {
+        if (from.sin_port == htons(6811) && !is_own_ip(from.sin_addr.s_addr) &&
+            hsfz_ident_valid(buf, r)) {
             sock_close(s);
             *gw = from.sin_addr;
             return 0;
@@ -475,10 +468,11 @@ static int g_nfault_lines = 0;
 static char g_other_lines[MAX_COMPACT_LINES][64];
 static int g_nother_lines = 0;
 
+static int g_dropped_lines = 0;
 static void add_compact(char dst[][64], int *cnt, const char *fmt, ...)
 {
     va_list ap;
-    if (*cnt >= MAX_COMPACT_LINES) return;
+    if (*cnt >= MAX_COMPACT_LINES) { ++g_dropped_lines; return; }
     va_start(ap, fmt);
     vsnprintf(dst[*cnt], 64, fmt, ap);
     va_end(ap);
@@ -529,10 +523,15 @@ int main(int argc, char **argv)
         gw.sin_addr.s_addr = inet_addr(gw_arg);
     } else {
         int have_gw = 0;
+        /* A cached address is revalidated as a gateway (identification reply, or a ZGM answer on
+         * 6801) before it is trusted; a bare TCP connect only proves something listens there. */
         if (gateway_from_path(GATEWAY_FILE, &gw.sin_addr) == 0 ||
             gateway_from_path(RAM_GW_CACHE, &gw.sin_addr) == 0) {
-            int ts = connect_gateway_timeout(&gw, 600);
-            if (ts >= 0) { sock_close(ts); have_gw = 1; }
+            struct in_addr verified;
+            if (verify_zgw_addr(gw.sin_addr.s_addr, &verified) == 0) {
+                gw.sin_addr = verified;
+                have_gw = 1;
+            }
         }
         if (!have_gw && (discover_all_ifaces(&gw.sin_addr) == 0 || probe_arp_and_internal(&gw.sin_addr) == 0)) {
             save_ram_gw(gw.sin_addr);
@@ -616,6 +615,7 @@ int main(int argc, char **argv)
         if (lost) say("Warning: gateway connection lost\n");
         for (i = 0; i < g_nfault_lines; ++i) say("%s\n", g_fault_lines[i]);
         for (i = 0; i < g_nother_lines; ++i) say("%s\n", g_other_lines[i]);
+        if (g_dropped_lines) say("[output truncated: %d more lines not shown]\n", g_dropped_lines);
     } else {
         say("\n%d unit(s) answered, %d with faults, %d fault(s) in total\n", found, with_faults, total);
     }

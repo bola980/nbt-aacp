@@ -76,6 +76,12 @@ const HudLayout kHudF15 = { "hud-f15", 0x01, 0x0C, 0x10, 0x0D, 0x05, 0x04, 0x04,
 const HudLayout kHudF11 = { "hud-f11", 0x01, 0x0C, 0x10, 0x0D, 0x05, 0x04, 0x04, 0x02, false, false };
 HudLayout g_hud = kHudF11;
 unsigned g_hudW = 126, g_hudH = 77;
+// Which renderers this car actually has, probed at start (main): a 6WB with a windscreen HUD has both the
+// cluster renderer and the dedicated HUD renderer, so HUD-only routing renders on the HUD instead of
+// suppressing guidance into nothing, and cluster-only in a HUD layout renders on the 6WB. g_primaryHud is
+// the layout's own surface, which follow-car routing keeps. 6WA sets haveCluster and haveHud=g_6waHud.
+bool g_haveCluster = false, g_haveHud = false, g_primaryHud = false;
+bool g_clampHud = true;   // clamp HUD polygons to the probed field; bounds diagnostics turn this off
 double g_sc = 1, g_ox = 0, g_oy = 0;
 bool g_filled = false;
 volatile int g_sizeInst = -1, g_sizeAnswer = 0;      // 1 = size, 2 = error
@@ -96,7 +102,10 @@ const char* const kHud6waOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-6wa-of
 const char* const kHudLanesOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-lanes-off";
 const char* const kHudSpeedOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-speed-off";
 const char* const kHudStreetOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-street-off";
-const char* const kPkg = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/";
+#ifndef NBT_CLUSTER_PKG_DIR
+#define NBT_CLUSTER_PKG_DIR "/var/opt/hmi/data/rw/NbtAndroidAutoRT/"
+#endif
+const char* const kPkg = NBT_CLUSTER_PKG_DIR;   // overridable at compile time for the host packet test only
 
 // HUD & Cluster settings (hud_settings.hpp): choice/flag files written by the plugin, polled live here so a
 // change applies without a reboot. Absent files are the defaults, which preserve the previous behaviour.
@@ -131,7 +140,7 @@ nbt::most::Client g_most;
 
 // ---- own commands vs. the iDrive navigation's ----------------------------------------------------------------------
 struct Pending { uint16_t fkt; uint8_t inst0, inst1; long long t; bool used; };
-Pending g_pend[128];
+Pending g_pend[1024];
 unsigned g_pendNext = 0;
 pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 volatile long long g_bmwUntil = 0;
@@ -145,7 +154,7 @@ void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4) {
     m.dst = kKombi; m.src = 0; m.fblock = kFb; m.inst = 0; m.fkt = fkt; m.opType = 6; m.hdrTag = 0xFFFFu;
     m.data = data;
     pthread_mutex_lock(&g_mx);
-    Pending& p = g_pend[g_pendNext++ % 128];
+    Pending& p = g_pend[g_pendNext++ % 1024];
     p.fkt = fkt; p.inst0 = data.size() > 0 ? data[0] : 0; p.inst1 = data.size() > 1 ? data[1] : 0; p.t = nowMs(); p.used = false;
     pthread_mutex_unlock(&g_mx);
     g_most.send(m);
@@ -196,7 +205,7 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
     const long long t = nowMs();
     bool ours = false;
     pthread_mutex_lock(&g_mx);
-    for (unsigned i = 0; i < 128 && !ours; ++i) {
+    for (unsigned i = 0; i < 1024 && !ours; ++i) {
         Pending& p = g_pend[i];
         if (!p.used && p.fkt == m.fkt && t - p.t < 8000 && (m.len < 2 || (m.data[0] == p.inst0 && m.data[1] == p.inst1))) {
             p.used = true; ours = true;
@@ -273,6 +282,36 @@ void streetText(unsigned inst, const std::string& coded) {
     std::vector<uint8_t> b; put16(b, inst); b.insert(b.end(), coded.begin(), coded.end()); send(0x210, b);
 }
 
+// Clear-on-transition: every drawing, text and visibility instance of a surface, so a routing change
+// never leaves a stale arrow, street or distance behind on the surface being abandoned. Text is emptied
+// before its instance is hidden, so re-showing the instance later cannot resurrect the old text.
+void clear6wbSurface() {
+    clearInst(kDraw); clearInst(kLanes); clearInst(kOther);
+    text(kStreet, ""); text(kDist, ""); text(kUnit, "");
+    visible(kIconA, false); visible(kIconB, false);
+    visible(kLanes, false); visible(kLanesAlt, false); visible(kBar, false);
+    visible(kDraw, false); visible(kStreet, false); visible(kDist, false); visible(kUnit, false);
+    visible(kArea, false);
+}
+void clearHudSurface() {
+    clearInst(g_hud.draw); clearInst(g_hud.other);
+    textUtf16(g_hud.street, std::vector<unsigned>());
+    hudDualText(g_hud.dist, ""); hudDualText(g_hud.unit, "");
+    if (g_hud.mirror6waText) {
+        text(k6waDist, ""); text(k6waUnit, "");
+        visible(k6waDist, false); visible(k6waUnit, false);
+    }
+    hudSubVisible(false);
+    visible(g_hud.street, false); visible(g_hud.dist, false); visible(g_hud.unit, false);
+    visible(g_hud.area, false);
+}
+void clear6waClusterPair() {
+    clearInst(k6waDrawA); clearInst(k6waDrawB);
+    text(k6waDist, ""); text(k6waUnit, "");
+    visible(k6waDist, false); visible(k6waUnit, false);
+}
+void clear6waHudPair() { clearInst(k6waHudA); clearInst(k6waHudB); }
+
 // ---- arrow geometry: outline of a thick path with an arrow head (plane 0x1F, y grows downwards) ----------------------
 struct Pt { int x, y; };
 unsigned g_item = 0x80;
@@ -285,8 +324,14 @@ void polyline(const std::vector<Pt>& p, int type) {
             put16(b, (int)floor((p[i].y - k6waCy) * g_hudScale + g_hudCy + 0.5));
             continue;
         }
-        if (g_sc == 1 && g_ox == 0 && g_oy == 0) { put16(b, p[i].x); put16(b, p[i].y); continue; }
-        put16(b, (int)floor(g_ox + p[i].x * g_sc + 0.5)); put16(b, (int)floor(g_oy + p[i].y * g_sc + 0.5));
+        int px, py;
+        if (g_sc == 1 && g_ox == 0 && g_oy == 0) { px = p[i].x; py = p[i].y; }
+        else { px = (int)floor(g_ox + p[i].x * g_sc + 0.5); py = (int)floor(g_oy + p[i].y * g_sc + 0.5); }
+        if (g_clampHud && g_mode == kModeHud) {
+            if (px < 0) px = 0; else if (px >= (int)g_hudW) px = (int)g_hudW - 1;
+            if (py < 0) py = 0; else if (py >= (int)g_hudH) py = (int)g_hudH - 1;
+        }
+        put16(b, px); put16(b, py);
     }
     send(0x21D, b);
 }
@@ -485,8 +530,21 @@ int askSize(unsigned inst, bool threeBytes, uint32_t tx, int timeoutMs = 1500) {
     g_sizeInst = -1;
     return r;
 }
-void setupHudLayout(const std::string& want, bool swapText) {
+// Surface geometry globals are shared by every renderer, so switching surfaces re-applies the whole set.
+void applyHudSurface() {
     g_mode = kModeHud;
+    g_filled = true;
+    g_lift = 0; kStretch = 1; g_dy = 0; g_xf = false;
+    g_sc = std::min(((double)g_hudW - 4) / 160.0, ((double)g_hudH - 4) / 136.0);
+    g_ox = g_hudW / 2.0 - 116 * g_sc; g_oy = g_hudH / 2.0 - 108 * g_sc;
+}
+void apply6wbSurface() {
+    g_mode = kMode6wb;
+    g_filled = false;
+    g_lift = 32; kStretch = 1.5; g_dy = 0; g_xf = false;
+    g_sc = 1; g_ox = 0; g_oy = 0;
+}
+void setupHudLayout(const std::string& want, bool swapText) {
     g_hud = (want == "hud-f11") ? kHudF11 : kHudF15;
     if (swapText && g_hud.dist) { const unsigned s = g_hud.street; g_hud.street = g_hud.dist; g_hud.dist = s; }
     unsigned w = 0, h = 0;
@@ -497,12 +555,42 @@ void setupHudLayout(const std::string& want, bool swapText) {
     }
     if (!w || !h) { w = 126; h = 77; }
     g_hudW = w; g_hudH = h;
-    g_filled = true;
-    g_lift = 0; kStretch = 1;
-    g_sc = std::min((w - 4) / 160.0, (h - 4) / 136.0);
-    g_ox = w / 2.0 - 116 * g_sc; g_oy = h / 2.0 - 108 * g_sc;
+    applyHudSurface();
     printf("[cluster] layout %s: picture field %X/%X is %ux%u, scale %.2f, street field %X, distance field %X\n",
            g_hud.name, g_hud.draw, g_hud.other, w, h, g_sc, g_hud.street, g_hud.dist);
+}
+// Probe for the second renderer so explicit routing can reach it. Same evidence standard as the existing
+// 6WA windscreen-HUD detection: the HUD bitmap field 0x15 and the HUD vector field must both answer
+// ImageGetSize with a plausible size before the dedicated HUD renderer is trusted on a 6WB car, and the
+// 6WB navigation area 0x17 must answer before the cluster renderer is trusted in a HUD layout. A car
+// without the second surface keeps the old behaviour: the opposite explicit choice suppresses guidance.
+void probeSecondSurface(bool swapText) {
+    if (g_mode == kMode6wa) { g_haveCluster = true; g_haveHud = g_6waHud; g_primaryHud = false; return; }
+    if (g_mode == kModeHud) {
+        g_haveHud = true; g_primaryHud = true;
+        g_haveCluster = askSize(kArea, true, 4, 350) == 1 && g_sizeW >= 40 && g_sizeW <= 800 &&
+                        g_sizeH >= 24 && g_sizeH <= 400;
+        printf("[cluster] HUD layout: 6WB cluster surface %s (area 0x17 %s)\n",
+               g_haveCluster ? "present, cluster-only routing renders there" : "not probed",
+               g_haveCluster ? "answered" : "did not answer");
+        return;
+    }
+    g_haveCluster = true; g_primaryHud = false;
+    const bool bmpField = askSize(kHudBmpProbe, false, 0, 350) == 1 && g_sizeW >= 40 && g_sizeW <= 800 &&
+                          g_sizeH >= 24 && g_sizeH <= 400;
+    unsigned w = 0, h = 0;
+    if (bmpField && askSize(kHudF15.draw, false, 0, 350) == 1 && g_sizeW >= 40 && g_sizeW <= 800 &&
+        g_sizeH >= 24 && g_sizeH <= 400) { w = g_sizeW; h = g_sizeH; }
+    g_haveHud = w != 0;
+    if (g_haveHud) {
+        g_hud = kHudF15;
+        if (swapText && g_hud.dist) { const unsigned s = g_hud.street; g_hud.street = g_hud.dist; g_hud.dist = s; }
+        g_hudW = w; g_hudH = h;
+        printf("[cluster] 6WB plus windscreen HUD: HUD surface present (0x15 and field %X/%X %ux%u), "
+               "HUD-only routing renders there\n", g_hud.draw, g_hud.other, w, h);
+    } else {
+        printf("[cluster] 6WB: no dedicated HUD surface probed, HUD-only routing suppresses guidance\n");
+    }
 }
 void detectCluster(bool swapText) {
     nbt::most::Msg q;
@@ -2145,6 +2233,7 @@ void demoRgbHud(long seconds) {
 }
 // Draw a pixel coordinate ruler & nested boxes on 0x04/0x05 so we can see exact F11 HUD clipping edges on the windscreen
 void demoBoundsHud(long seconds) {
+    g_clampHud = false;   // this diagnostic draws past the field on purpose
     setupHudLayout("hud-f15", false);
     printf("[bounds-hud] drawing coordinate grid on 0x04 (X: 0..240, Y: 0..200) for %ld s...\n", seconds);
     printf("  Amber box = 144x120 (current), White box = 180x150, Red box = 220x180\n");
@@ -2222,6 +2311,7 @@ void demoBoundsHud(long seconds) {
 // Probe secondary 82/00 vector slots (0x06..0x14) while keeping 0x0C/0x10/0x0D/0x04 visible,
 // to see if any other HUD container renders inside the empty area directly below "300m".
 void demoScanSlotsHud() {
+    g_clampHud = false;   // this diagnostic probes slots past the field on purpose
     setupHudLayout("hud-f15", false);
     printf("[slot-scan] probing 82/00 vector slots 0x06..0x14 (2.5 s each)...\n");
 
@@ -2330,6 +2420,11 @@ int main(int argc, char** argv) {
         }
         else { fprintf(stderr, "usage: %s [--seconds N] [--layout auto|6wa|6wb|hud-f15|hud-f11] [--swap-text] [--demo] [--scan] | --bmp VARIANT INST ROAD\n", argv[0]); return 2; }
     }
+    if ((doBench || doBench2 || doMapDemo || doProbeF11 || doDemoRgb || doBounds || doScanSlots ||
+         frames || bmpVariant >= 0) && !getenv("NBT_CLUSTER_DIAG")) {
+        fprintf(stderr, "diagnostic modes need NBT_CLUSTER_DIAG=1\n");
+        return 2;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
     if (!g_most.setTap(&onMsg, NULL) || !g_most.start("NBTPROJ_CLUSTER")) return 3;
@@ -2398,8 +2493,11 @@ int main(int argc, char** argv) {
         printf("[bmp] done\n"); fflush(stdout); _exit(0);
     }
 
+    probeSecondSurface(swapText);
     const long long t0 = nowMs();
-    bool shown = false, barShown = false;
+    bool shown = false, barShown = false, everShown = false;
+    hudset::ActiveSurface prevActive = hudset::kActiveNone;
+    int loggedMissingRouting = -1;
     unsigned cur6waBuf = k6waDrawB;   // 6WA: next draw goes into the other buffer, then 20E swaps to it
     unsigned cur6waHudBuf = k6waHudB; // 6WA windscreen HUD: 0x07 / 0x08 double-buffer
     unsigned curHudBuf = g_hud.other; // F15 HUD: double-buffered picture in 0x05 / 0x04
@@ -2447,12 +2545,57 @@ int main(int argc, char** argv) {
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
         const bool wantNav = fresh && (n.status == 1 || n.status == 3);
         const bool haveBadges = (sp.limit > 0 || effAlert > 0);
-        // Routing is exact on 6WA+HUD (both buffer pairs exist). Dedicated HUD has no cluster renderer
-        // and 6WB has no HUD renderer in this code, so the opposite explicit choice suppresses guidance
-        // rather than showing it on the surface the driver asked to keep clean.
-        const bool routingAllows = !((g_mode == kModeHud && hset.routing == hudset::kClusterOnly) ||
-                                     (g_mode == kMode6wb && hset.routing == hudset::kHudOnly));
-        const bool want = routingAllows && !bmw && (demo || aaRunning()) && (wantNav || haveBadges);
+        // Routing decides the active surface from the renderers this car probed (hud_settings.hpp
+        // activeSurface): 6WA+HUD draws both pairs on follow and lets the car gate them, 6WB+HUD reaches
+        // the dedicated HUD renderer on HUD-only and the 6WB on cluster-only, and an explicit choice for
+        // a surface the car does not have suppresses guidance instead of using the surface kept clean.
+        const bool followBoth = g_mode == kMode6wa && g_6waHud;
+        const hudset::ActiveSurface active = hudset::activeSurface(hset.routing, g_haveCluster, g_haveHud,
+                                                                   g_primaryHud, followBoth);
+        if (active == hudset::kActiveNone && hset.routing != hudset::kFollowCar &&
+            loggedMissingRouting != (int)hset.routing) {
+            loggedMissingRouting = (int)hset.routing;
+            printf("[cluster] routing %s: that surface is not present in this layout, guidance suppressed\n",
+                   hset.routing == hudset::kHudOnly ? "hud-only" : "cluster-only");
+        }
+        if (active != hudset::kActiveNone) loggedMissingRouting = -1;
+        const bool want = active != hudset::kActiveNone && !bmw && (demo || aaRunning()) && (wantNav || haveBadges);
+        if (active != prevActive) {
+            // Clear-on-transition: the abandoned surface loses every drawing, text and visibility
+            // instance before the new surface draws, so no stale arrow or text survives the switch.
+            const bool dropCluster = hudset::surfaceHasCluster(prevActive) && !hudset::surfaceHasCluster(active);
+            const bool dropHud = hudset::surfaceHasHud(prevActive) && !hudset::surfaceHasHud(active);
+            if (everShown && !bmw && (dropCluster || dropHud)) {
+                printf("[cluster] routing transition: clearing %s surface\n",
+                       dropCluster && dropHud ? "cluster and HUD" : dropCluster ? "cluster" : "HUD");
+                if (g_mode == kMode6wa) {
+                    if (dropCluster) clear6waClusterPair();
+                    if (dropHud) clear6waHudPair();
+                } else {
+                    if (dropCluster) clear6wbSurface();
+                    if (dropHud) clearHudSurface();
+                }
+                barShown = false; lastBar = -1;
+                shownStreet = shownDist = shownUnit = shown6waDist = shown6waUnit = "\x01"; shownShield.clear();
+            }
+            if (g_mode != kMode6wa && active != hudset::kActiveNone) {
+                // 6WB and dedicated HUD are separate renderers: flip the whole surface state, then let
+                // the show path below bring the new surface up from cleared buffers.
+                const ClusterMode wantMode = hudset::surfaceHasHud(active) ? kModeHud : kMode6wb;
+                if (wantMode != g_mode) {
+                    if (wantMode == kModeHud) applyHudSurface(); else apply6wbSurface();
+                    shown = false;
+                }
+            }
+            if (active == hudset::kActiveNone) shown = false;
+            if (g_mode == kMode6wa && shown) {
+                // retained pair redraws from scratch; text instances come back if the cluster returns
+                drawn = -1000; drawnSpeed = -1; drawnAlert = -1; drawnNav = false; drawnSettingsKey = -1;
+                drawnLanes = "\x01";
+                if (hudset::surfaceHasCluster(active)) { visible(k6waDist, true); visible(k6waUnit, true); }
+            }
+            prevActive = active;
+        }
         if (want && !shown) {
             printf("[cluster] show (%s active, nav=%d speed=%d alert=%d)\n",
                    g_mode == kModeHud ? g_hud.name : g_mode == kMode6wa ? "6WA" : "6WB",
@@ -2472,7 +2615,8 @@ int main(int argc, char** argv) {
             } else if (g_mode == kMode6wa) {
                 clearInst(k6waDrawA); clearInst(k6waDrawB);
                 if (g_6waHud) { clearInst(k6waHudA); clearInst(k6waHudB); }
-                visible(k6waArea, true); visible(k6waDist, true); visible(k6waUnit, true);
+                visible(k6waArea, true);
+                if (hudset::surfaceHasCluster(active)) { visible(k6waDist, true); visible(k6waUnit, true); }
                 cur6waBuf = k6waDrawB; cur6waHudBuf = k6waHudB;
             } else {
                 visible(kOther, false); clearInst(kDraw);
@@ -2480,7 +2624,7 @@ int main(int argc, char** argv) {
                 visible(kArea, true); visible(kDraw, true); visible(kLanes, true);
                 visible(kStreet, true); visible(kDist, true); visible(kUnit, true);
             }
-            shown = true; drawn = -1000; drawnSpeed = -1; drawnAlert = -1; drawnNav = false; drawnThemeKey = -1;
+            shown = true; everShown = true; drawn = -1000; drawnSpeed = -1; drawnAlert = -1; drawnNav = false; drawnThemeKey = -1;
             lastBar = -1; barShown = false; drawnLanes = "\x01"; drawnHudDist = "\x01";
             shownStreet = shownDist = shownUnit = shown6waDist = shown6waUnit = "\x01"; shownShield.clear();
         }
@@ -2564,31 +2708,29 @@ int main(int argc, char** argv) {
                     curSettingsKey != drawnSettingsKey) {
                     drawnSettingsKey = curSettingsKey;
                     std::vector<Lane> lanes = parseLanes(curLanes);
-                    const unsigned nextBuf = (cur6waBuf == k6waDrawA) ? k6waDrawB : k6waDrawA;
-                    printf("[cluster] 6WA draw: nav=%d type=%d lanes='%s' speed=%d alert=%d (buf %02X)\n",
-                           wantNav ? 1 : 0, big, curLanes.c_str(), sp.limit, effAlert, nextBuf);
-                    g_inst = nextBuf; g_item = 0;
-                    clearInst(nextBuf);
-                    if (wantNav) {
-                        g_6waLift = lanes.empty() ? 0 : 13;
-                        drawManeuver6wa(big, n.hasAngle, n.angle, curExits);
-                        if (!lanes.empty()) drawHudLanes(lanes, 86, 112, 98, 70, 1.8, 5.2, 4.6);
-                        g_6waLift = 0;
-                        if (sp.limit > 0) drawVectorSpeedSign(115, 34, 11, sp.limit, sp.overspeed, 0, 0, usSign);
-                        if (effAlert > 0) drawVectorAlert(115, 56, 9, 0, 0, effAlert);
-                    } else {
-                        const double cx = (sp.limit > 0 && effAlert > 0) ? 72 : 86;
-                        if (sp.limit > 0) drawVectorSpeedSign(cx, 72, 19, sp.limit, sp.overspeed, 0, 0, usSign);
-                        if (effAlert > 0) drawVectorAlert(sp.limit > 0 ? 108 : 86, 72, 14, 0, 0, effAlert);
-                    }
-                    if (hudset::drawCluster(hset)) {
+                    if (hudset::surfaceHasCluster(active)) {
+                        const unsigned nextBuf = (cur6waBuf == k6waDrawA) ? k6waDrawB : k6waDrawA;
+                        printf("[cluster] 6WA draw: nav=%d type=%d lanes='%s' speed=%d alert=%d (buf %02X)\n",
+                               wantNav ? 1 : 0, big, curLanes.c_str(), sp.limit, effAlert, nextBuf);
+                        g_inst = nextBuf; g_item = 0;
+                        clearInst(nextBuf);
+                        if (wantNav) {
+                            g_6waLift = lanes.empty() ? 0 : 13;
+                            drawManeuver6wa(big, n.hasAngle, n.angle, curExits);
+                            if (!lanes.empty()) drawHudLanes(lanes, 86, 112, 98, 70, 1.8, 5.2, 4.6);
+                            g_6waLift = 0;
+                            if (sp.limit > 0) drawVectorSpeedSign(115, 34, 11, sp.limit, sp.overspeed, 0, 0, usSign);
+                            if (effAlert > 0) drawVectorAlert(115, 56, 9, 0, 0, effAlert);
+                        } else {
+                            const double cx = (sp.limit > 0 && effAlert > 0) ? 72 : 86;
+                            if (sp.limit > 0) drawVectorSpeedSign(cx, 72, 19, sp.limit, sp.overspeed, 0, 0, usSign);
+                            if (effAlert > 0) drawVectorAlert(sp.limit > 0 ? 108 : 86, 72, 14, 0, 0, effAlert);
+                        }
                         swapInst(cur6waBuf, nextBuf);
-                    } else {
-                        clearInst(nextBuf);   // HUD-only routing: cluster pair stays clean
+                        clearInst(cur6waBuf);
+                        cur6waBuf = nextBuf;
                     }
-                    clearInst(cur6waBuf);
-                    cur6waBuf = nextBuf;
-                    if (g_6waHud && hudset::drawHud(hset)) {   // mirror onto 0x07/0x08 windscreen HUD double-buffer
+                    if (g_6waHud && hudset::surfaceHasHud(active)) {   // mirror onto 0x07/0x08 windscreen HUD double-buffer
                         const unsigned nextHud = (cur6waHudBuf == k6waHudA) ? k6waHudB : k6waHudA;
                         g_inst = nextHud; g_item = 0;
                         clearInst(nextHud);
@@ -2619,8 +2761,10 @@ int main(int argc, char** argv) {
                 for (size_t i = 0; i < dist.size(); ++i) if (dist[i] == ',') dist[i] = '.';
                 if (dist.size() > 4) dist = dist.substr(0, 4);
                 std::string unit = wantNav ? unitText(n.unit) : "";
-                if (dist != shownDist) { text(k6waDist, dist); shownDist = dist; }
-                if (unit != shownUnit) { text(k6waUnit, unit); shownUnit = unit; }
+                if (hudset::surfaceHasCluster(active)) {
+                    if (dist != shownDist) { text(k6waDist, dist); shownDist = dist; }
+                    if (unit != shownUnit) { text(k6waUnit, unit); shownUnit = unit; }
+                }
             } else {
                 if (wantNav != drawnNav || big != drawn || ang != drawnAngle || curLanes != drawnLanes || curExits != drawnExits ||
                     curSettingsKey != drawnSettingsKey) {
@@ -2682,7 +2826,10 @@ int main(int argc, char** argv) {
             drawnSettingsKey = -1; lastBar = -1; drawnLanes = "\x01"; drawnHudDist = "\x01";
             shownStreet = shownDist = shownUnit = shown6waDist = shown6waUnit = "\x01"; shownShield.clear();
             if (g_mode == kModeHud) { visible(g_hud.area, true); visible(g_hud.street, true); }
-            else if (g_mode == kMode6wa) { visible(k6waArea, true); visible(k6waDist, true); visible(k6waUnit, true); }
+            else if (g_mode == kMode6wa) {
+                visible(k6waArea, true);
+                if (hudset::surfaceHasCluster(active)) { visible(k6waDist, true); visible(k6waUnit, true); }
+            }
             else {
                 visible(kArea, true); visible(kDraw, true); visible(kStreet, true); visible(kDist, true); visible(kUnit, true);
                 visible(kLanes, true);
@@ -2693,52 +2840,28 @@ int main(int argc, char** argv) {
         if (!want && shown) {
             if (!bmw) {
                 printf("[cluster] hide\n");
-                if (g_mode == kModeHud) {
-                    clearInst(g_hud.draw); clearInst(g_hud.other);
-                    textUtf16(g_hud.street, std::vector<unsigned>());
-                    hudDualText(g_hud.dist, ""); hudDualText(g_hud.unit, "");
-                    if (g_hud.mirror6waText) {
-                        text(k6waDist, ""); text(k6waUnit, "");
-                        visible(k6waDist, false); visible(k6waUnit, false);
-                    }
-                    hudSubVisible(false);
-                    visible(g_hud.street, false); visible(g_hud.dist, false); visible(g_hud.unit, false);
-                    visible(g_hud.area, false);
-                } else if (g_mode == kMode6wa) {
-                    visible(k6waDist, false); visible(k6waUnit, false);
-                    clearInst(k6waDrawA); clearInst(k6waDrawB);
-                    if (g_6waHud) { clearInst(k6waHudA); clearInst(k6waHudB); }
+                if (g_mode == kMode6wa) {
+                    clear6waClusterPair();
+                    if (g_6waHud) clear6waHudPair();
                     visible(k6waArea, false);
                 } else {
-                    clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, "");
-                    visible(kIconA, false); visible(kIconB, false); clearInst(kLanes); visible(kLanes, false);
-                    visible(kBar, false); visible(kArea, false);
+                    if (g_haveCluster) clear6wbSurface();
+                    if (g_haveHud) clearHudSurface();
                 }
+                barShown = false; lastBar = -1;
             } else printf("[cluster] handing the cluster to the iDrive navigation\n");
             shown = false;
         }
-        usleep(100000);
+        usleep(want || shown ? 100000 : 250000);   // idle: settings still apply within a quarter second
     }
-    if (shown && !(nowMs() < g_bmwUntil)) {
-        if (g_mode == kModeHud) {
-            clearInst(g_hud.draw); clearInst(g_hud.other);
-            textUtf16(g_hud.street, std::vector<unsigned>());
-            hudDualText(g_hud.dist, ""); hudDualText(g_hud.unit, "");
-            if (g_hud.mirror6waText) {
-                text(k6waDist, ""); text(k6waUnit, "");
-                visible(k6waDist, false); visible(k6waUnit, false);
-            }
-            hudSubVisible(false);
-            visible(g_hud.street, false); visible(g_hud.dist, false); visible(g_hud.unit, false);
-            visible(g_hud.area, false);
-        } else if (g_mode == kMode6wa) {
-            visible(k6waDist, false); visible(k6waUnit, false);
-            clearInst(k6waDrawA); clearInst(k6waDrawB);
-            if (g_6waHud) { clearInst(k6waHudA); clearInst(k6waHudB); }
+    if (everShown && !(nowMs() < g_bmwUntil)) {
+        if (g_mode == kMode6wa) {
+            clear6waClusterPair();
+            if (g_6waHud) clear6waHudPair();
             visible(k6waArea, false);
         } else {
-            clearInst(kDraw); text(kStreet, ""); text(kDist, ""); text(kUnit, ""); visible(kIconA, false); visible(kIconB, false);
-            clearInst(kLanes); visible(kLanes, false); visible(kBar, false); visible(kArea, false);
+            if (g_haveCluster) clear6wbSurface();
+            if (g_haveHud) clearHudSurface();
         }
         usleep(300000);
     }
