@@ -491,7 +491,8 @@ void setupHudLayout(const std::string& want, bool swapText) {
     if (swapText && g_hud.dist) { const unsigned s = g_hud.street; g_hud.street = g_hud.dist; g_hud.dist = s; }
     unsigned w = 0, h = 0;
     for (int round = 0; round < 3 && !g_stop && !w; ++round) {
-        if (askSize(g_hud.draw, false, 0, 600) == 1 && g_sizeW && g_sizeH) { w = g_sizeW; h = g_sizeH; break; }
+        if (askSize(g_hud.draw, false, 0, 600) == 1 && g_sizeW >= 40 && g_sizeW <= 800 &&
+            g_sizeH >= 24 && g_sizeH <= 400) { w = g_sizeW; h = g_sizeH; break; }
         usleep(400000);
     }
     if (!w || !h) { w = 126; h = 77; }
@@ -521,7 +522,9 @@ void detectCluster(bool swapText) {
     for (size_t i = 0; i < g_probeFktLen; ++i) printf(" %02X", g_probeFktRaw[i]);
     printf("\n");
     // On F10/F11/F3x with 6WA + full-colour windscreen HUD, 0x15 answers ImageGetSize (286x150) and 0x0C is HUD street text:
-    if (g_mode == kMode6wa && !g_6waHudForced && askSize(kHudBmpProbe, false, 0, 350) == 1 && g_sizeW > 0) {
+    if (g_mode == kMode6wa && !g_6waHudForced && access(kHud6waOff, F_OK) != 0 &&
+        askSize(kHudBmpProbe, false, 0, 350) == 1 && g_sizeW >= 40 && g_sizeW <= 800 &&
+        g_sizeH >= 24 && g_sizeH <= 400) {
         printf("[cluster] windscreen HUD detected (0x15 is %ux%u) -> using hud-f11 layout\n", g_sizeW, g_sizeH);
         setupHudLayout("hud-f11", swapText);
     }

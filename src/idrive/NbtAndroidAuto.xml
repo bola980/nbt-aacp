@@ -144,6 +144,16 @@
       <raAction id="2016"/>
       <raAction id="2020"/>
       <raAction id="2023"/>
+      <!-- HUD & Cluster submenu (page 62) -->
+      <hmiAction id="2030" target="62"/>
+      <raAction id="2032"/>
+      <raAction id="2034"/>
+      <raAction id="2036"/>
+      <raAction id="2038"/>
+      <raAction id="2040"/>
+      <raAction id="2042"/>
+      <raAction id="2044"/>
+      <raAction id="2046"/>
       <!-- Fault codes (page 60): 30 scrollable rows -->
       <raAction id="2100"/><raAction id="2101"/><raAction id="2102"/><raAction id="2103"/><raAction id="2104"/>
       <raAction id="2105"/><raAction id="2106"/><raAction id="2107"/><raAction id="2108"/><raAction id="2109"/>
@@ -358,7 +368,7 @@
           <button id="2022" action="2020" model="2021" text="Test HUD demo (30 s)"/>
           <button id="2005" action="2003" model="2004" text="Fault codes"/>
           <button id="2008" action="2006" model="2007" text="Scan HUD IDs"/>
-          <button id="2030" action="2030" model="2031" text="HUD &amp; Cluster"/>
+          <button id="2048" action="2030" model="2031" text="HUD &amp; Cluster"/>
           <button id="825" action="715" model="752" text="Advanced"/>
           <!-- page 52 (user 2026-12-06) -->
           <button id="1025" action="1026" model="1027" text="About"/>

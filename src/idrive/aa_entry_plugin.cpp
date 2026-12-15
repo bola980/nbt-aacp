@@ -891,18 +891,20 @@ bool parseJsonNum(const char* json, const char* key, double* out) {
     if ((*p < '0' || *p > '9') && *p != '-' && *p != '+') return false;
     char* end = 0;
     const double v = strtod(p, &end);
-    if (end == p) return false;
+    if (end == p || v != v || v > 1e15 || v < -1e15) return false;
     *out = v;
     return true;
 }
 
 void writeGpsFile() {
+    if (!flagSet(kFlagCarGps)) return;
     double rawLat = 0, rawLon = 0;
     if (!parseJsonNum(g_gpsPosJson, "latitude", &rawLat) || !parseJsonNum(g_gpsPosJson, "longitude", &rawLon))
         return;
     // BMW CDS sends either WGS84 32-bit signed units (deg * 2^32 / 360) or decimal degrees depending on firmware
-    const double lat = absD(rawLat) > 360.0 ? rawLat * (360.0 / 4294967296.0) : rawLat;
-    const double lon = absD(rawLon) > 360.0 ? rawLon * (360.0 / 4294967296.0) : rawLon;
+    const bool scaled = absD(rawLat) > 360.0 || absD(rawLon) > 360.0;
+    const double lat = scaled ? rawLat * (360.0 / 4294967296.0) : rawLat;
+    const double lon = scaled ? rawLon * (360.0 / 4294967296.0) : rawLon;
     if ((absD(lat) < 0.001 && absD(lon) < 0.001) || absD(lat) > 90.0 || absD(lon) > 180.0)
         return;
     const int latE7 = (int)(lat * 10000000.0 + (lat >= 0 ? 0.5 : -0.5));
@@ -964,7 +966,6 @@ bool onGpsExt(void*, const bmw::BasicString<unsigned short>& v) {
         g_gpsExtLogged = true;
         plog("CDS navigation.GPSExtendedInfo: first update received", 0);
     }
-    writeGpsFile();
     return true;
 }
 

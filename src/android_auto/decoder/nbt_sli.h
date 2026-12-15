@@ -34,6 +34,7 @@ static struct {
 
     /* fast non-blocking H.264 stream ring for --hw mode + YUV mailbox for --sw mode */
     int ring_head, ring_tail, ring_count, ring_need_idr, flush_dec;
+    unsigned generation;
     size_t ring_write_off;
     size_t slot_off[SLI_RING_SLOTS];
     size_t slot_len[SLI_RING_SLOTS];
@@ -47,7 +48,7 @@ static struct {
 } g_sli = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0,
     {0}, 0, {0}, 0,
-    0, 0, 0, 1, 0, 0, {0}, {0}, {0},
+    0, 0, 0, 1, 0, 0, 0, {0}, {0}, {0},
     0, 0, 0, {0}, {0}, {0}
 };
 
@@ -882,12 +883,14 @@ static void* sli_worker(void* arg)
     if (!local_pkt)
         return 0;
 
-    int cur_limit = 0, cur_alert = 0, cur_us = 0, cand_limit = 0, cand_hits = 0;
+    int cur_limit = 0, cur_alert = 0, cur_us = 0, cand_limit = 0, cand_hits = 0, cand_us = 0;
+    int cand_alert = 0, cand_alert_hits = 0;
     int logged_limit = -1, logged_alert = -1;
     long long last_seen_ms = 0, last_analyze_ms = 0;
 
     for (;;) {
         int job = 0, do_flush = 0;
+        unsigned gen = 0;
         size_t plen = 0;
         int yw = 0, yh = 0;
 
@@ -898,6 +901,7 @@ static void* sli_worker(void* arg)
             pthread_mutex_unlock(&g_sli.lock);
             break;
         }
+        gen = g_sli.generation;
         if (g_sli.flush_dec) {
             do_flush = 1;
             g_sli.flush_dec = 0;
@@ -930,6 +934,7 @@ static void* sli_worker(void* arg)
                 frame = 0;
             }
             cur_limit = cur_alert = cur_us = cand_limit = cand_hits = 0;
+            unlink(SLI_OUT_FILE);
             if (!job)
                 continue;
         }
@@ -996,30 +1001,45 @@ static void* sli_worker(void* arg)
             continue;
 
         const long long now = now_ms();
-        if (det_speed > 0)
-            cur_us = det_us;
+        /* Session ended while this job was in flight: never resurrect its state. */
+        pthread_mutex_lock(&g_sli.lock);
+        const int stale = (gen != g_sli.generation);
+        pthread_mutex_unlock(&g_sli.lock);
+        if (stale) {
+            cur_limit = cur_alert = cur_us = cand_limit = cand_hits = cand_alert = cand_alert_hits = 0;
+            unlink(SLI_OUT_FILE);
+            continue;
+        }
         if (det_speed > 0) {
-            if (det_speed == cur_limit) {
+            if (det_speed == cur_limit && det_us == cur_us) {
                 last_seen_ms = now;
                 cand_limit = det_speed;
+                cand_us = det_us;
                 cand_hits = 2;
-            } else if (cur_limit == 0 || det_speed == cand_limit) {
-                cand_hits = (det_speed == cand_limit) ? cand_hits + 1 : 1;
+            } else {
+                cand_hits = (det_speed == cand_limit && det_us == cand_us) ? cand_hits + 1 : 1;
                 cand_limit = det_speed;
-                if (cur_limit == 0 || cand_hits >= 2) {
+                cand_us = det_us;
+                if (cand_hits >= 2) {
                     cur_limit = det_speed;
+                    cur_us = det_us;
                     last_seen_ms = now;
                 }
-            } else {
-                cand_limit = det_speed;
-                cand_hits = 1;
             }
         } else if (cur_limit > 0 && now - last_seen_ms > 9000) {
             cur_limit = 0;
             cand_limit = 0;
             cand_hits = 0;
         }
-        cur_alert = det_alert;
+        if (det_alert == cur_alert) {
+            cand_alert = det_alert;
+            cand_alert_hits = 2;
+        } else {
+            cand_alert_hits = (det_alert == cand_alert) ? cand_alert_hits + 1 : 1;
+            cand_alert = det_alert;
+            if (cand_alert_hits >= 2)
+                cur_alert = det_alert;
+        }
 
         if (cur_limit > 0 || cur_alert > 0)
             sli_write_state(cur_limit, cur_alert, cur_us);
@@ -1083,8 +1103,13 @@ static void sli_before_decode(const uint8_t* au, size_t len, int hw_active)
         return;
     const size_t extra = is_idr ? (g_sli.sps_len + g_sli.pps_len) : 0;
     const size_t total = extra + len;
-    if (total > SLI_MAX_PKT)
+    if (total > SLI_MAX_PKT) {
+        pthread_mutex_lock(&g_sli.lock);
+        g_sli.ring_need_idr = 1;
+        g_sli.flush_dec = 1;
+        pthread_mutex_unlock(&g_sli.lock);
         return;
+    }
     sli_ensure_thread();
     if (!g_sli.thread_up)
         return;
@@ -1113,6 +1138,8 @@ static void sli_before_decode(const uint8_t* au, size_t len, int hw_active)
             woff = 0;
             room = 1;
         } else {
+            g_sli.ring_need_idr = 1;
+            g_sli.flush_dec = 1;
             pthread_mutex_unlock(&g_sli.lock);
             return;
         }
@@ -1181,8 +1208,11 @@ static void sli_session_end(void)
     g_sli.ring_write_off = 0;
     g_sli.ring_need_idr = 1;
     g_sli.flush_dec = 1;
+    g_sli.job_type = 0;
+    ++g_sli.generation;
     pthread_cond_signal(&g_sli.cond);
     pthread_mutex_unlock(&g_sli.lock);
+    unlink(SLI_OUT_FILE);
     g_sli.sps_len = 0;
     g_sli.pps_len = 0;
     g_sli.au_has_idr = 0;
