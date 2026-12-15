@@ -9,6 +9,16 @@
  *   0x0D                            = Soft cool grey (dimmed inactive lanes, dividers, cross-road shadow)
  *   0x09, 0x0A                      = Black / cutout
  *
+ * There is no blue, cyan or yellow index in this car-verified palette (the
+ * 6WB HUDTerminal palette is likewise white/cream/greys/black/red, no blue
+ * or yellow: docs/CLUSTER-HUDTERMINAL.md). Alert classes are therefore
+ * colour-coded with the closest faithful indices on vector surfaces: police
+ * cool slate-grey 0x0D (the only cool tone), construction amber-orange
+ * 0x02 (the MUTCD orange family), radar red 0x05 with a bright silver lens
+ * dot, closed lane red. The 6WB top-line bitmap is full ARGB and carries
+ * the exact blue/orange/cyan coding (hud_icon_geometry.hpp). Shape always
+ * carries the meaning; colour is redundant coding, never the sole channel.
+ *
  * Theme override file (optional, easy to wire to iDrive Settings later):
  *   /var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-theme
  *     - absent or "day"   -> Modern Day theme (white + silver 3D arrow, grey/amber lanes, red/white signs)
@@ -42,9 +52,18 @@ struct Theme {
     uint8_t speedDisc;      // Inner white/silver disc of speed-limit sign
     uint8_t speedInkOuter;  // Proven opaque dark crimson digit stroke
     uint8_t speedInkCore;   // Black inner core stroke
-    uint8_t alertRing;      // Outer red triangle of camera/hazard alert
+    uint8_t alertRing;      // Outer red triangle of camera/hazard alert (radar)
     uint8_t alertFill;      // Inner white/silver triangle fill
     uint8_t alertInk;       // Camera / exclamation glyph ink
+    uint8_t policeAccent;   // Police triangle border (cool slate, closest to blue)
+    uint8_t policeFill;     // Police inner field
+    uint8_t policeInk;      // Police star
+    uint8_t constructionBorder; // Construction triangle border
+    uint8_t constructionFill;   // Construction orange field / barrier stripes
+    uint8_t constructionInk;    // Construction barrier board and legs
+    uint8_t radarLens;      // Radar camera lens dot (bright silver; no cyan index)
+    uint8_t closedAccent;   // Closed-lane ring and X
+    uint8_t closedFill;     // Closed-lane inner disc
 };
 
 inline Theme modernDay() {
@@ -63,6 +82,15 @@ inline Theme modernDay() {
     t.alertRing     = 0x05;  // Bright traffic-sign red
     t.alertFill     = 0x04;  // Pure white interior
     t.alertInk      = 0x09;  // Pure jet-black camera icon
+    t.policeAccent  = 0x0D;  // Soft cool slate-grey, the palette's only cool tone
+    t.policeFill    = 0x04;  // Pure white interior
+    t.policeInk     = 0x09;  // Bold black star
+    t.constructionBorder = 0x09;  // Black border
+    t.constructionFill   = 0x02;  // Vivid amber-orange, MUTCD road-work family
+    t.constructionInk    = 0x09;  // Black barrier and legs
+    t.radarLens     = 0x07;  // Bright silver lens dot
+    t.closedAccent  = 0x05;  // Bright traffic-sign red ring and X
+    t.closedFill    = 0x04;  // Pure white interior
     return t;
 }
 
@@ -82,6 +110,17 @@ inline Theme amberNight() {
     t.alertRing     = 0x05;
     t.alertFill     = 0x07;
     t.alertInk      = 0x09;
+    // Same colour coding at night, fills dropped to silver for glare-free
+    // luminance; accents keep their hue identity against the amber theme.
+    t.policeAccent  = 0x0D;
+    t.policeFill    = 0x07;
+    t.policeInk     = 0x09;
+    t.constructionBorder = 0x09;
+    t.constructionFill   = 0x02;
+    t.constructionInk    = 0x09;
+    t.radarLens     = 0x07;
+    t.closedAccent  = 0x05;
+    t.closedFill    = 0x07;
     return t;
 }
 
@@ -137,13 +176,32 @@ inline Theme loadTheme() {
         else if (!strncmp(line, "speed_disc=", 11))   t.speedDisc    = parseCol(line + 11, t.speedDisc);
         else if (!strncmp(line, "alert_ring=", 11))   t.alertRing    = parseCol(line + 11, t.alertRing);
         else if (!strncmp(line, "alert_fill=", 11))   t.alertFill    = parseCol(line + 11, t.alertFill);
+        else if (!strncmp(line, "alert_ink=", 10))    t.alertInk     = parseCol(line + 10, t.alertInk);
+        else if (!strncmp(line, "speed_ink=", 10))    t.speedInkCore = t.speedInkOuter = parseCol(line + 10, t.speedInkCore);
+        else if (!strncmp(line, "police_accent=", 14)) t.policeAccent = parseCol(line + 14, t.policeAccent);
+        else if (!strncmp(line, "police_fill=", 12))  t.policeFill   = parseCol(line + 12, t.policeFill);
+        else if (!strncmp(line, "police_ink=", 11))   t.policeInk    = parseCol(line + 11, t.policeInk);
+        else if (!strncmp(line, "construction_border=", 20)) t.constructionBorder = parseCol(line + 20, t.constructionBorder);
+        else if (!strncmp(line, "construction_fill=", 18))   t.constructionFill   = parseCol(line + 18, t.constructionFill);
+        else if (!strncmp(line, "construction_ink=", 17))    t.constructionInk    = parseCol(line + 17, t.constructionInk);
+        else if (!strncmp(line, "radar_lens=", 11))   t.radarLens    = parseCol(line + 11, t.radarLens);
+        else if (!strncmp(line, "closed_accent=", 14)) t.closedAccent = parseCol(line + 14, t.closedAccent);
+        else if (!strncmp(line, "closed_fill=", 12))  t.closedFill   = parseCol(line + 12, t.closedFill);
     }
     fclose(f);
     return t;
 }
 
 inline int themeKey(const Theme& t) {
-    return ((int)t.arrowMain << 16) | ((int)t.arrowBevel << 8) | (int)t.laneActive;
+    unsigned k = 0;   // unsigned: 22 fields overflow a signed accumulator
+    // Every palette field: a theme-file edit to any of them must redraw.
+    const uint8_t f[] = {t.arrowMain, t.arrowBevel, t.crossRoad, t.laneActive, t.laneInactive,
+                         t.laneDivider, t.speedRing, t.speedDisc, t.speedInkOuter, t.speedInkCore,
+                         t.alertRing, t.alertFill, t.alertInk, t.policeAccent, t.policeFill,
+                         t.policeInk, t.constructionBorder, t.constructionFill, t.constructionInk,
+                         t.radarLens, t.closedAccent, t.closedFill};
+    for (size_t i = 0; i < sizeof(f); ++i) k = k * 17u + f[i];
+    return (int)k;
 }
 
 } // namespace hudvec

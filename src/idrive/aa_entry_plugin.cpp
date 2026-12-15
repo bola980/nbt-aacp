@@ -265,13 +265,15 @@ const unsigned kFavFirstButton=845;   // greyed out while "Always maintain telep
 enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps, kFlagNoVolume,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
-            kFlagResumeBackOff, kFlagPromptsMute, kFlagCarGps, kFlagHudLanesOff, kFlagHudSpeedOff, kFlags };
+            kFlagResumeBackOff, kFlagPromptsMute, kFlagCarGps, kFlagHudLanesOff, kFlagHudSpeedOff, kFlagHudStreetOff,
+            kFlagHudPoliceOff, kFlagHudRadarOff, kFlagHudConstructionOff, kFlagHudClosedOff, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
                                      "tel-to-carplay","favourites-first","nav-to-phone","bmw-to-fav8","resume-off",
                                      "voice-off","media-to-phone","session-logs","resume-back-off",
-                                     "prompts-mute","car-gps-on","hud-lanes-off","hud-speed-off"};
+                                     "prompts-mute","car-gps-on","hud-lanes-off","hud-speed-off","hud-street-off",
+                                     "hud-alert-police-off","hud-alert-radar-off","hud-alert-construction-off","hud-alert-closed-off"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -307,7 +309,10 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {903,904,kFlagResumeOff,false},{906,907,kFlagVoiceOff,false},{996,997,kFlagMediaPhone,true},
                     {1092,1093,kFlagSessionLogs,true},{1108,1109,kFlagResumeBackOff,false},
                     {1115,1116,kFlagPromptsMute,true},{2010,2011,kFlagCarGps,true},
-                    {2013,2014,kFlagHudLanesOff,false},{2016,2017,kFlagHudSpeedOff,false}};
+                    {2013,2014,kFlagHudLanesOff,false},{2016,2017,kFlagHudSpeedOff,false},
+                    {2038,2039,kFlagHudPoliceOff,false},{2040,2041,kFlagHudRadarOff,false},
+                    {2042,2043,kFlagHudConstructionOff,false},{2044,2045,kFlagHudClosedOff,false},
+                    {2046,2047,kFlagHudStreetOff,false}};   // street toggle = top-line master off (hud-street-off forces Off in readHudTopMode); the 2023 selector governs content and clears it when cycled
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // The selection pages (user 2026-12-06): a row in Advanced, its text by the choice ("Driver side: Automatic"), opens a
 // page of radiobuttons (iDrive's one-of-many look: a checkmark, no box; the checkbox class underneath, so the plugin
@@ -478,6 +483,7 @@ void launchService() {
 }
 void plog(const char* what,int a);
 void syncClusterLabel();
+void syncHudCycleLabels();
 // started once from create(): factory-time posts did not run on this HMI (2026-11-06), so a detached thread waits
 // no delay (user 2026-11-12): boot.sh is started as soon as the HMI has created the plugin
 void* autostartThread(void*) { launchService(); return 0; }
@@ -884,18 +890,20 @@ bool parseJsonNum(const char* json, const char* key, double* out) {
     if ((*p < '0' || *p > '9') && *p != '-' && *p != '+') return false;
     char* end = 0;
     const double v = strtod(p, &end);
-    if (end == p) return false;
+    if (end == p || v != v || v > 1e15 || v < -1e15) return false;
     *out = v;
     return true;
 }
 
 void writeGpsFile() {
+    if (!flagSet(kFlagCarGps)) return;
     double rawLat = 0, rawLon = 0;
     if (!parseJsonNum(g_gpsPosJson, "latitude", &rawLat) || !parseJsonNum(g_gpsPosJson, "longitude", &rawLon))
         return;
     // BMW CDS sends either WGS84 32-bit signed units (deg * 2^32 / 360) or decimal degrees depending on firmware
-    const double lat = absD(rawLat) > 360.0 ? rawLat * (360.0 / 4294967296.0) : rawLat;
-    const double lon = absD(rawLon) > 360.0 ? rawLon * (360.0 / 4294967296.0) : rawLon;
+    const bool scaled = absD(rawLat) > 360.0 || absD(rawLon) > 360.0;
+    const double lat = scaled ? rawLat * (360.0 / 4294967296.0) : rawLat;
+    const double lon = scaled ? rawLon * (360.0 / 4294967296.0) : rawLon;
     if ((absD(lat) < 0.001 && absD(lon) < 0.001) || absD(lat) > 90.0 || absD(lon) > 180.0)
         return;
     const int latE7 = (int)(lat * 10000000.0 + (lat >= 0 ? 0.5 : -0.5));
@@ -957,7 +965,6 @@ bool onGpsExt(void*, const bmw::BasicString<unsigned short>& v) {
         g_gpsExtLogged = true;
         plog("CDS navigation.GPSExtendedInfo: first update received", 0);
     }
-    writeGpsFile();
     return true;
 }
 
@@ -1427,6 +1434,9 @@ public:
         pkgPath("cluster-layout",path,sizeof(path));unlink(path);
         pkgPath("hud-top-mode",path,sizeof(path));unlink(path);
         pkgPath("hud-street-off",path,sizeof(path));unlink(path);
+        pkgPath("hud-routing",path,sizeof(path));unlink(path);
+        pkgPath("hud-arrow-style",path,sizeof(path));unlink(path);
+        pkgPath("hud-signs",path,sizeof(path));unlink(path);
         syncClusterLabel();
         syncHudTopLabel();
         const Choice dpi=dpiChoice();
@@ -2293,6 +2303,7 @@ void syncClusterLabel() {
         g_clusterApp->updateModel(kHudDemoModel, g_hudDemoRunning ? "Stop HUD demo (running...)" : "Test HUD demo (30 s)");
         g_clusterApp->updateModel(kDtcTitleModel, "Fault codes");
         g_clusterApp->updateModel(kScanTitleModel, "Scan HUD IDs");
+        syncHudCycleLabels();
     }
 }
 
@@ -2378,6 +2389,60 @@ bool clusterAction(void*, const bmw::Parcel&) {
     }
     spawnClusterRestart(false);
     plog("cluster layout changed", g_clusterIdx);
+    return true;
+}
+
+// --- HUD & Cluster page 62 cycling rows -------------------------------------------------
+// Press steps the value, as the Cluster layout selector does. Files are the hud_settings.hpp
+// choice files nbt_cluster polls live; the first value is the default and writes no file.
+struct HudCycle { unsigned action, model; const char* file; int n; const char* const* values; const char* const* labels; };
+const char* const kRoutingValues[] = { "follow", "hud", "cluster" };
+const char* const kRoutingLabels[] = { "Display Routing: Follow Car HUD Setting",
+                                       "Display Routing: HUD Only", "Display Routing: 6WB Cluster Only" };
+const char* const kArrowValues[] = { "3d", "classic" };
+const char* const kArrowLabels[] = { "Arrow Style: 3D Perspective", "Arrow Style: Classic 2D" };
+const char* const kSignValues[] = { "auto", "us", "eu" };
+const char* const kSignLabels[] = { "Speed Limit Signs: Auto (US MPH + EU km/h)",
+                                    "Speed Limit Signs: US MPH", "Speed Limit Signs: EU km/h" };
+const HudCycle kHudCycles[] = {
+    { 2032, 2033, "hud-routing", 3, kRoutingValues, kRoutingLabels },
+    { 2034, 2035, "hud-arrow-style", 2, kArrowValues, kArrowLabels },
+    { 2036, 2037, "hud-signs", 3, kSignValues, kSignLabels },
+};
+const int kHudCycleCount = sizeof(kHudCycles) / sizeof(kHudCycles[0]);
+int hudCycleGet(const HudCycle& c) {
+    char path[160]; snprintf(path, sizeof(path), "%s%s", kPkgDir, c.file);
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    char buf[32] = "";
+    if (fgets(buf, sizeof(buf), f)) {
+        buf[strcspn(buf, "\r\n ")] = 0;
+        for (int i = 0; i < c.n; ++i)
+            if (!strcmp(buf, c.values[i])) { fclose(f); return i; }
+    }
+    fclose(f);
+    return 0;
+}
+void syncHudCycleLabels() {
+    if (!g_clusterApp) return;
+    g_clusterApp->updateModel(2031, "HUD & Cluster");
+    for (int i = 0; i < kHudCycleCount; ++i)
+        g_clusterApp->updateModel(kHudCycles[i].model, kHudCycles[i].labels[hudCycleGet(kHudCycles[i])]);
+}
+struct HudCycleSlot { int i; };
+HudCycleSlot g_hudCycleSlots[3] = { {0}, {1}, {2} };
+bool hudCycleAction(void* self, const bmw::Parcel&) {
+    const HudCycle& c = kHudCycles[static_cast<HudCycleSlot*>(self)->i];
+    const int next = (hudCycleGet(c) + 1) % c.n;
+    char path[160]; snprintf(path, sizeof(path), "%s%s", kPkgDir, c.file);
+    if (next == 0) {
+        unlink(path);   // default: no file, as every other choice
+    } else {
+        FILE* f = fopen(path, "w");
+        if (f) { fprintf(f, "%s\n", c.values[next]); fclose(f); }
+    }
+    if (g_clusterApp) g_clusterApp->updateModel(c.model, c.labels[next]);
+    plog("hud setting changed", next);
     return true;
 }
 
@@ -3811,6 +3876,10 @@ bmw::IPluginApp* create(bmw::IDispatcher& d,const char* name,const bmw::Bundle& 
     app->addHandler(kHudDemoAction,onHudDemo);
     bmw::ActionDelegate onHudTop={&g_sysHandlerObject,&hudTopAction};
     app->addHandler(kHudTopAction,onHudTop);
+    for(int i=0;i<kHudCycleCount;++i){
+        bmw::ActionDelegate onCycle={&g_hudCycleSlots[i],&hudCycleAction};
+        app->addHandler(kHudCycles[i].action,onCycle);
+    }
     g_scanApp=app;
     g_scanRunning=false;
     g_scanView.init(app,kScanFirstAction,kScanFirstModel,kScanFirstComp,&startHudScan);
