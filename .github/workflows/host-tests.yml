@@ -33,6 +33,13 @@ jobs:
           g++ -std=gnu++0x -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_cluster_lifecycle test_cluster_lifecycle_host.cpp
           ASAN_OPTIONS=detect_leaks=0 /tmp/test_cluster_lifecycle
 
+      - name: HSFZ ident host test
+        working-directory: src/idrive/dtc
+        run: |
+          gcc -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_hsfz_ident test_hsfz_ident_host.c
+          ASAN_OPTIONS=detect_leaks=0 /tmp/test_hsfz_ident
+          gcc -O1 -Wall -Wextra -o /tmp/nbt_dtc_host nbt_dtc.c
+
       - name: SLI detector host test
         working-directory: src/android_auto/decoder
         run: |

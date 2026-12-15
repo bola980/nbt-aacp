@@ -2196,25 +2196,57 @@ const char* const kDtcDone = "/fs/ram3/nbt-dtc.done";
 bmw::PluginApp* g_dtcApp = 0;
 ScrollView g_dtcView;
 bool g_dtcRunning = false;
+unsigned g_dtcGen = 0;   // generation of the running nbt_dtc child; its done file must carry it
 
 void startDtcRead();
 
 class DtcPoll : public bmw::Runnable {
 public:
-    long started; bool active;
-    DtcPoll() : started(0), active(false) {}
-    void start() { started = mono_s(); if (!active && g_dtcApp && !g_stopping) { active = true; g_dtcApp->post(this, 500); } }
+    long started; bool active; bool warned;
+    DtcPoll() : started(0), active(false), warned(false) {}
+    void start() { started = mono_s(); warned = false; if (!active && g_dtcApp && !g_stopping) { active = true; g_dtcApp->post(this, 500); } }
     virtual void run() {
         active = false;
-        if (!g_dtcApp || g_stopping) { g_dtcRunning = false; return; }
-        int fd = open(kDtcDone, O_RDONLY);
-        if (fd < 0) {
-            if (mono_s() - started < 45) { active = true; g_dtcApp->post(this, 500); return; }
-            g_dtcRunning = false;
-            g_dtcView.setText("Timeout reading fault codes", "[ Read again ]");
+        if (!g_dtcApp || g_stopping) return;   // ownership stays: the child may still be running
+        // The done file must carry this run's generation; a stale done from a previous child is
+        // never accepted as this run's result.
+        unsigned doneGen = 0;
+        FILE* df = fopen(kDtcDone, "r");
+        const bool done = df && fscanf(df, "%u", &doneGen) == 1 && doneGen == g_dtcGen;
+        if (df) fclose(df);
+        if (!done) {
+            const long elapsed = mono_s() - started;
+            if (elapsed >= 180) {
+                // Hard limit: kill the child before releasing ownership, so a rerun can never run
+                // concurrently with a live nbt_dtc on the gateway.
+                int nul = open("/dev/null", O_RDWR);
+                if (nul >= 0) {
+                    int fdmap[3] = { nul, nul, nul };
+                    struct inheritance inh;
+                    memset(&inh, 0, sizeof(inh));
+                    inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
+                    inh.pgroup = SPAWN_NEWPGROUP;
+                    sigfillset(&inh.sigdefault);
+                    sigemptyset(&inh.sigmask);
+                    char* argv[] = { (char*)"/bin/sh", (char*)"-c",
+                                     (char*)"PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
+                                             "slay nbt_dtc >/dev/null 2>&1; sleep 1; slay -f nbt_dtc >/dev/null 2>&1", 0 };
+                    spawn("/bin/sh", 3, fdmap, &inh, argv, environ);
+                    close(nul);
+                }
+                ++g_dtcGen;   // the killed child's done file, if it ever lands, is stale now
+                g_dtcRunning = false;
+                g_dtcView.setText("Timeout reading fault codes (stopped)", "[ Read again ]");
+                return;
+            }
+            if (elapsed >= 45 && !warned) {
+                warned = true;
+                g_dtcView.setText("Still reading fault codes ...", 0);
+            }
+            active = true;
+            g_dtcApp->post(this, 500);
             return;
         }
-        close(fd);
         g_dtcRunning = false;
         static char buf[8192];
         int ofd = open(kDtcOut, O_RDONLY);
@@ -2222,10 +2254,14 @@ public:
             g_dtcView.setText("No DTC output (check gateway)", "[ Read again ]");
             return;
         }
-        ssize_t n = read(ofd, buf, sizeof(buf) - 1);
+        ssize_t n = read(ofd, buf, sizeof(buf) - 64);
+        const bool truncated = n > 0 && read(ofd, buf + n, 1) > 0;
         close(ofd);
         if (n <= 0) strcpy(buf, "No fault codes found");
-        else buf[n] = 0;
+        else {
+            buf[n] = 0;
+            if (truncated) strcat(buf, "\n[output truncated]");
+        }
         g_dtcView.setText(buf, "[ Read again ]");
     }
 };
@@ -2233,32 +2269,39 @@ DtcPoll g_dtcPoll;
 
 void startDtcRead() {
     if (!g_dtcApp || g_stopping || g_dtcRunning) return;
-    g_dtcRunning = true;
     for (int i = 0; i < kScrollRows; ++i) g_dtcView.shownVisible[i] = -1;
-    g_dtcView.setText("Reading fault codes ...", 0);
     unlink(kDtcDone);
     unlink(kDtcOut);
     int nul = open("/dev/null", O_RDWR);
-    if (nul >= 0) {
-        int fdmap[3] = { nul, nul, nul };
-        struct inheritance inh;
-        memset(&inh, 0, sizeof(inh));
-        inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
-        inh.pgroup = SPAWN_NEWPGROUP;
-        sigfillset(&inh.sigdefault);
-        sigemptyset(&inh.sigmask);
-        char tool[160];
-        slotPath("nbt_dtc", tool, sizeof(tool));
-        char cmd[384];
-        snprintf(cmd, sizeof(cmd),
-                 "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
-                 "\"%s\" -c -o /fs/ram3/nbt-dtc.txt >/fs/ram3/nbt-dtc.log 2>&1; "
-                 "echo $? > /fs/ram3/nbt-dtc.done",
-                 tool);
-        char* argv[] = { (char*)"/bin/sh", (char*)"-c", cmd, 0 };
-        spawn("/bin/sh", 3, fdmap, &inh, argv, environ);
-        close(nul);
+    if (nul < 0) {
+        g_dtcView.setText("Fault code read could not start", "[ Read again ]");
+        return;
     }
+    int fdmap[3] = { nul, nul, nul };
+    struct inheritance inh;
+    memset(&inh, 0, sizeof(inh));
+    inh.flags = SPAWN_SETGROUP | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK | SPAWN_NOZOMBIE;
+    inh.pgroup = SPAWN_NEWPGROUP;
+    sigfillset(&inh.sigdefault);
+    sigemptyset(&inh.sigmask);
+    char tool[160];
+    slotPath("nbt_dtc", tool, sizeof(tool));
+    const unsigned gen = ++g_dtcGen;
+    char cmd[448];
+    snprintf(cmd, sizeof(cmd),
+             "PATH=/bin:/usr/bin:/sbin:/usr/sbin:/proc/boot:/opt/sys/bin:/opt/car/bin; "
+             "\"%s\" -c -o /fs/ram3/nbt-dtc.txt >/fs/ram3/nbt-dtc.log 2>&1; "
+             "echo %u > /fs/ram3/nbt-dtc.done",
+             tool, gen);
+    char* argv[] = { (char*)"/bin/sh", (char*)"-c", cmd, 0 };
+    const bool ok = spawn("/bin/sh", 3, fdmap, &inh, argv, environ) >= 0;
+    close(nul);
+    if (!ok) {
+        g_dtcView.setText("Fault code read could not start", "[ Read again ]");
+        return;
+    }
+    g_dtcRunning = true;
+    g_dtcView.setText("Reading fault codes ...", 0);
     g_dtcPoll.start();
 }
 
