@@ -286,6 +286,16 @@
       <raBoolModel id="2017"/>
       <raBoolModel id="2024"/>
       <raDataModel id="2021"/>
+      <!-- HUD & Cluster page 62: title, cycling rows (routing/arrow/signs), alert toggles, street -->
+      <raDataModel id="2031"/>
+      <raDataModel id="2033"/>
+      <raDataModel id="2035"/>
+      <raDataModel id="2037"/>
+      <raBoolModel id="2039"/>
+      <raBoolModel id="2041"/>
+      <raBoolModel id="2043"/>
+      <raBoolModel id="2045"/>
+      <raBoolModel id="2047"/>
       <!-- Fault codes (page 60): 30 scrollable row models -->
       <raDataModel id="2200"/><raDataModel id="2201"/><raDataModel id="2202"/><raDataModel id="2203"/><raDataModel id="2204"/>
       <raDataModel id="2205"/><raDataModel id="2206"/><raDataModel id="2207"/><raDataModel id="2208"/><raDataModel id="2209"/>
@@ -348,6 +358,7 @@
           <button id="2022" action="2020" model="2021" text="Test HUD demo (30 s)"/>
           <button id="2005" action="2003" model="2004" text="Fault codes"/>
           <button id="2008" action="2006" model="2007" text="Scan HUD IDs"/>
+          <button id="2030" action="2030" model="2031" text="HUD &amp; Cluster"/>
           <button id="825" action="715" model="752" text="Advanced"/>
           <!-- page 52 (user 2026-12-06) -->
           <button id="1025" action="1026" model="1027" text="About"/>
@@ -595,6 +606,21 @@
           <button id="2627" action="2427" model="2527" text=""/>
           <button id="2628" action="2428" model="2528" text=""/>
           <button id="2629" action="2429" model="2529" text=""/>
+        </components>
+      </hmiState>
+      <!-- HUD & Cluster (page 62): display routing, arrow style, sign family, per-class alert toggles.
+           Cycling rows: press to step, text by the plugin; checkboxes flip hud-*-off flag files.
+           nbt_cluster polls the files live, so changes apply without a reboot. -->
+      <hmiState id="62" parentId="40" textModel="2031" text="HUD &amp; Cluster">
+        <components>
+          <button id="2050" action="2032" model="2033" text="Display Routing: Follow Car HUD Setting"/>
+          <button id="2051" action="2034" model="2035" text="Arrow Style: 3D Perspective"/>
+          <button id="2052" action="2036" model="2037" text="Speed Limit Signs: Auto (US MPH + EU km/h)"/>
+          <checkbox id="2053" action="2038" model="2039" text="Police Alerts"/>
+          <checkbox id="2054" action="2040" model="2041" text="Radar / Cameras"/>
+          <checkbox id="2055" action="2042" model="2043" text="Construction Zones"/>
+          <checkbox id="2056" action="2044" model="2045" text="Closed Lanes"/>
+          <checkbox id="2057" action="2046" model="2047" text="Street Names on HUD"/>
         </components>
       </hmiState>
     </hmiStates>
