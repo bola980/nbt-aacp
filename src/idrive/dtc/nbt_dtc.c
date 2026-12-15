@@ -308,7 +308,7 @@ static int verify_zgw_addr(unsigned int ip, struct in_addr *out_addr)
     int s, n;
     if (!ip || ip == INADDR_NONE || is_own_ip(ip)) return -1;
     if ((ntohl(ip) & 0xFFu) == 0xFFu) return -1;
-    if (discover_bound(0, ip, 180, &tmp) == 0) {
+    if (discover_bound(0, ip, 180, &tmp) == 0 && tmp.s_addr == ip) {
         *out_addr = tmp;
         return 0;
     }
@@ -332,7 +332,7 @@ static int verify_zgw_addr(unsigned int ip, struct in_addr *out_addr)
 /* Check NBT's ARP table (for an already-known 169.254.x.y ZGW entry when broadcasts are blocked) + fixed candidates */
 static int probe_arp_and_internal(struct in_addr *out_addr)
 {
-    static const char *const fixed[] = { "169.254.199.98", "160.48.199.98", "160.48.199.97", "160.48.199.1" };
+    static const char *const fixed[] = { "169.254.199.98" };
     unsigned int seen[32];
     int nseen = 0, i;
 #ifndef _WIN32
@@ -349,7 +349,12 @@ static int probe_arp_and_internal(struct in_addr *out_addr)
                     memcpy(ipstr, lp + 1, (size_t)(rp - lp - 1));
                     ipstr[rp - lp - 1] = 0;
                     ip = inet_addr(ipstr);
-                    if (!ip || ip == INADDR_NONE || is_own_ip(ip)) continue;
+                    {
+                        unsigned int h = ntohl(ip);
+                        int priv = (h >> 16) == 0xA9FEu || (h >> 24) == 10u ||
+                                   (h >> 20) == 0xAC1u || (h >> 16) == 0xC0A8u;
+                        if (!ip || ip == INADDR_NONE || is_own_ip(ip) || !priv) continue;
+                    }
                     for (j = 0; j < nseen; ++j) if (seen[j] == ip) dup = 1;
                     if (!dup) seen[nseen++] = ip;
                 }
@@ -403,8 +408,11 @@ static int get_frame(int s, long long deadline, unsigned *ctrl, unsigned char *b
 static int request(int s, unsigned ecu, const unsigned char *uds, int udslen, unsigned char *ans, int cap, int wait_ms)
 {
     unsigned char req[64], body[RX_CAP];
-    long long deadline;
-    int len = 2 + udslen;
+    long long deadline, hard_deadline = now_ms() + 15000;
+    int len;
+    if (!uds || !ans || udslen < 0 || udslen > (int)sizeof(req) - 8 || cap < 0)
+        return -2;
+    len = 2 + udslen;
     req[0] = 0; req[1] = 0; req[2] = (unsigned char)(len >> 8); req[3] = (unsigned char)len;
     req[4] = 0x00; req[5] = 0x01; req[6] = TESTER; req[7] = (unsigned char)ecu;
     memcpy(req + 8, uds, (size_t)udslen);
@@ -420,6 +428,8 @@ static int request(int s, unsigned ecu, const unsigned char *uds, int udslen, un
         if (n < 3 || body[0] != ecu || body[1] != TESTER) continue;   /* a late answer of an earlier unit */
         if (n >= 5 && body[2] == 0x7F && body[3] == uds[0] && body[4] == 0x78) {
             deadline = now_ms() + (wait_ms > 5000 ? wait_ms : 5000);   /* responsePending */
+            if (deadline > hard_deadline) deadline = hard_deadline;
+            if (now_ms() >= hard_deadline) return 0;
             continue;
         }
         n -= 2;
@@ -598,7 +608,8 @@ int main(int argc, char **argv)
     sock_close(s);
     if (compact) {
         const int is_local_hu = (gw.sin_addr.s_addr == inet_addr("127.0.0.1"));
-        if (total == 0) say("No faults (%d units OK)\n", found);
+        if (total == 0 && g_nother_lines == 0 && found > 0) say("No faults (%d units OK)\n", found);
+        else if (total == 0) say("No faults read (%d answered, %d refused/unexpected)\n", found, g_nother_lines);
         else say("%d fault%s in %d/%d units\n", total, total == 1 ? "" : "s", with_faults, found);
         if (is_local_hu && found <= 4)
             say("Note: OBD ENET off (HU+KOMBI only)\n");

@@ -246,12 +246,14 @@ void nav_write()
                      "seq=%u\nstatus=%d\ntype=%d\nangle=%lld\nhas_angle=%d\ndist_m=%lld\ndist_text=%s\nunit=%d\nroad=%s\n"
                      "type2=%d\nroad2=%s\nlanes=%s\neta_text=%s\neta_sec=%lld\ndest_dist=%s\ndest_unit=%d\n",
                      g_nav.seq, g_nav.status, g_nav.type, g_nav.exit_angle, g_nav.has_angle ? 1 : 0, g_nav.dist_m,
-                     g_nav.dist_text.c_str(), g_nav.unit, g_nav.road.substr(0, 120).c_str(), g_nav.type2,
+                     g_nav.dist_text.substr(0, 48).c_str(), g_nav.unit, g_nav.road.substr(0, 120).c_str(), g_nav.type2,
                      g_nav.road2.substr(0, 120).c_str(), g_nav.lanes.c_str(),
                      g_nav.eta_text.substr(0, 32).c_str(), g_nav.eta_sec,
                      g_nav.dest_dist.substr(0, 16).c_str(), g_nav.dest_unit);
     if (n <= 0)
         return;
+    if (n >= (int)sizeof(buf))
+        n = (int)sizeof(buf) - 1;
     int fd = open("/fs/ram3/nbt-aa-native/nav.state.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;
@@ -342,7 +344,7 @@ void nav_status(uint16_t id, const uint8_t* b, size_t len, void*)
         if (pb_sub(b, len, 1, &sd, &sdn) && pb_sub(sd, sdn, 1, &d, &n)) { // step_distance.distance
             if (pb_int(d, n, 1, &x))
                 g_nav.dist_m = x;
-            g_nav.dist_text = pb_str(d, n, 2);
+            g_nav.dist_text = pb_str(d, n, 2).substr(0, 48);
             if (pb_int(d, n, 3, &x))
                 g_nav.unit = (int)x;
         }
@@ -399,7 +401,7 @@ void nav_status(uint16_t id, const uint8_t* b, size_t len, void*)
     } else
         return;
     printf("[NAV] msg 0x%04X status=%d type=%d angle=%lld dist=%lldm '%s' road='%s'\n", id, g_nav.status, g_nav.type,
-           g_nav.has_angle ? g_nav.exit_angle : -1LL, g_nav.dist_m, g_nav.dist_text.c_str(), g_nav.road.c_str());
+           g_nav.has_angle ? g_nav.exit_angle : -1LL, g_nav.dist_m, g_nav.dist_text.substr(0, 48).c_str(), g_nav.road.c_str());
     nav_write();
 }
 
@@ -811,7 +813,7 @@ const char* const kCarGpsFile = "/fs/ram3/nbt-aa-gps";
 bool read_car_gps(nbt::AASession& session)
 {
     struct stat st;
-    if (stat(kCarGpsFile, &st) != 0 || time(0) - st.st_mtime > 30)
+    if (access(kCarGpsFlag, F_OK) != 0 || stat(kCarGpsFile, &st) != 0 || st.st_mtime > time(0) || time(0) - st.st_mtime > 5)
         return false;
     char b[128];
     const int fd = open(kCarGpsFile, O_RDONLY);
@@ -825,7 +827,8 @@ bool read_car_gps(nbt::AASession& session)
     int lat = 0, lon = 0, spd = -1, brg = 0, hasBrg = 0, alt = 0, hasAlt = 0;
     if (sscanf(b, "%d %d %d %d %d %d %d", &lat, &lon, &spd, &brg, &hasBrg, &alt, &hasAlt) < 2)
         return false;
-    if (lat == 0 && lon == 0)
+    if ((lat == 0 && lon == 0) || lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000 ||
+        spd < -1 || spd > 400000 || brg < 0 || brg > 360000 || alt < -500000 || alt > 9000000)
         return false;
     session.postLocation(lat, lon, spd, brg, hasBrg != 0, alt, hasAlt != 0);
     return true;
