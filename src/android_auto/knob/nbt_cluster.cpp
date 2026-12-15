@@ -22,6 +22,7 @@
 #include "most/client.hpp"
 #include "cluster_text.hpp"
 #include "cluster_detect.hpp"
+#include "hud_settings.hpp"
 #include "hud_rgb_renderer.hpp"
 #include <algorithm>
 #include <ctype.h>
@@ -95,6 +96,36 @@ const char* const kHud6waOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-6wa-of
 const char* const kHudLanesOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-lanes-off";
 const char* const kHudSpeedOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-speed-off";
 const char* const kHudStreetOff = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-street-off";
+const char* const kPkg = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/";
+
+// HUD & Cluster settings (hud_settings.hpp): choice/flag files written by the plugin, polled live here so a
+// change applies without a reboot. Absent files are the defaults, which preserve the previous behaviour.
+std::string readChoiceFile(const char* name) {
+    char path[160]; snprintf(path, sizeof(path), "%s%s", kPkg, name);
+    FILE* f = fopen(path, "r");
+    if (!f) return std::string();
+    char buf[64]; size_t n = fread(buf, 1, sizeof(buf) - 1, f); fclose(f); buf[n] = 0;
+    return std::string(buf);
+}
+bool flagFile(const char* name) {
+    char path[160]; snprintf(path, sizeof(path), "%s%s", kPkg, name);
+    return access(path, F_OK) == 0;
+}
+hudset::Settings readHudSettings() {
+    hudset::Settings s;
+    s.routing = hudset::parseRouting(readChoiceFile("hud-routing"));
+    s.arrow = hudset::parseArrow(readChoiceFile("hud-arrow-style"));
+    s.signs = hudset::parseSigns(readChoiceFile("hud-signs"));
+    s.showPolice = !flagFile("hud-alert-police-off");
+    s.showRadar = !flagFile("hud-alert-radar-off");
+    s.showConstruction = !flagFile("hud-alert-construction-off");
+    s.showClosedLane = !flagFile("hud-alert-closed-off");
+    return s;
+}
+int settingsKey(const hudset::Settings& s) {
+    return (int)s.routing * 1000 + (int)s.arrow * 100 + (int)s.signs * 10 +
+           (s.showPolice ? 1 : 0) + (s.showRadar ? 2 : 0) + (s.showConstruction ? 4 : 0) + (s.showClosedLane ? 8 : 0);
+}
 
 nbt::most::Client g_most;
 
@@ -767,6 +798,93 @@ void drawModernCameraAlert(double cx, double cy, double r, const hudvec::Theme& 
     colour(g_inst, th.alertFill);
     drawModernRect(cx - r * 0.09, cy + r * 0.15, cx + r * 0.06, cy + r * 0.28);
 }
+// US MUTCD speed-limit sign: white rectangle, black border, "SPEED LIMIT" band over large digits.
+// Filled polygons only (6WB rule: no fill+stroke overlap). cx,cy centre, r half height.
+void drawModernUsSpeedSign(double cx, double cy, double r, int limit, const hudvec::Theme& th) {
+    if (limit <= 0) return;
+    RawCoords raw;
+    const double w = r * 0.82;
+    colour(g_inst, th.speedInkCore);
+    drawModernRect(cx - w, cy - r, cx + w, cy + r);
+    colour(g_inst, th.speedDisc);
+    drawModernRect(cx - w * 0.88, cy - r * 0.92, cx + w * 0.88, cy + r * 0.92);
+    colour(g_inst, th.speedInkCore);
+    // "SPEED LIMIT" as two ink bands with letter gaps, legible as a band at HUD size
+    for (int row = 0; row < 2; ++row) {
+        const double y = cy - r * (0.78 - row * 0.24);
+        for (int i = 0; i < 5; ++i) {
+            const double x = cx - w * 0.62 + i * w * 0.31;
+            drawModernRect(x, y, x + w * 0.20, y + r * 0.13);
+        }
+    }
+    char num[8]; snprintf(num, sizeof(num), "%d", limit);
+    const size_t len = strlen(num);
+    const double h = r * (len >= 3 ? 0.78 : 0.95);
+    const double sc = h / 8.0, dw = 4.0 * sc, gap = sc * 1.4;
+    const double hw = std::max(0.55, h * 0.06);
+    const double total = len * dw + (len > 1 ? (len - 1) * gap : 0.0);
+    double x0 = cx - total * 0.5;
+    for (size_t k = 0; k < len; ++k, x0 += dw + gap) {
+        const double xShift = (num[k] == '1') ? -0.4 * sc : 0.0;
+        drawFilledGlyph(num[k], x0 + xShift, cy + r * 0.86 - h, sc, hw);
+    }
+}
+// Distinct Waze alert icons as filled 0x21D polygons (hudset::Alert classes). One icon per class so the
+// driver can tell police from radar from roadworks at a glance; polygon counts stay in single digits.
+void drawAlertIconModern(double cx, double cy, double r, int alert, const hudvec::Theme& th) {
+    RawCoords raw;
+    if (alert == hudset::kAlertPolice) {
+        // shield: outer ring colour, inner disc, star bar
+        colour(g_inst, th.alertRing);
+        std::vector<Pt> shield;
+        shield.push_back(P(cx - r * 0.78, cy - r * 0.85)); shield.push_back(P(cx + r * 0.78, cy - r * 0.85));
+        shield.push_back(P(cx + r * 0.78, cy + r * 0.10)); shield.push_back(P(cx, cy + r * 0.95));
+        shield.push_back(P(cx - r * 0.78, cy + r * 0.10));
+        polyline(shield, 3);
+        colour(g_inst, th.alertFill);
+        std::vector<Pt> inner;
+        inner.push_back(P(cx - r * 0.58, cy - r * 0.65)); inner.push_back(P(cx + r * 0.58, cy - r * 0.65));
+        inner.push_back(P(cx + r * 0.58, cy + r * 0.05)); inner.push_back(P(cx, cy + r * 0.72));
+        inner.push_back(P(cx - r * 0.58, cy + r * 0.05));
+        polyline(inner, 3);
+        colour(g_inst, th.alertInk);
+        drawModernRect(cx - r * 0.45, cy - r * 0.38, cx + r * 0.45, cy - r * 0.12);
+        drawModernRect(cx - r * 0.13, cy - r * 0.55, cx + r * 0.13, cy + r * 0.30);
+    } else if (alert == hudset::kAlertConstruction) {
+        // roadworks: warning triangle with a striped barrier bar
+        colour(g_inst, th.alertRing);
+        std::vector<Pt> tri;
+        tri.push_back(P(cx, cy - r * 0.96)); tri.push_back(P(cx + r * 0.98, cy + r * 0.80));
+        tri.push_back(P(cx - r * 0.98, cy + r * 0.80));
+        polyline(tri, 3);
+        colour(g_inst, th.alertFill);
+        std::vector<Pt> inner;
+        inner.push_back(P(cx, cy - r * 0.46)); inner.push_back(P(cx + r * 0.62, cy + r * 0.58));
+        inner.push_back(P(cx - r * 0.62, cy + r * 0.58));
+        polyline(inner, 3);
+        colour(g_inst, th.alertInk);
+        drawModernRect(cx - r * 0.42, cy + r * 0.08, cx + r * 0.42, cy + r * 0.30);
+        colour(g_inst, th.alertFill);
+        drawModernRect(cx - r * 0.30, cy + r * 0.08, cx - r * 0.14, cy + r * 0.30);
+        drawModernRect(cx + r * 0.02, cy + r * 0.08, cx + r * 0.18, cy + r * 0.30);
+        colour(g_inst, th.alertInk);
+        drawModernRect(cx - r * 0.36, cy + r * 0.30, cx - r * 0.24, cy + r * 0.52);
+        drawModernRect(cx + r * 0.24, cy + r * 0.30, cx + r * 0.36, cy + r * 0.52);
+    } else if (alert == hudset::kAlertClosedLane) {
+        // lane closure: red ring disc with a bold X
+        colour(g_inst, th.alertRing);
+        drawModernDisc(cx, cy, r);
+        colour(g_inst, th.alertFill);
+        drawModernDisc(cx, cy, r * 0.80);
+        colour(g_inst, th.alertRing);
+        std::vector<V> d1; d1.push_back(V{cx - r * 0.45, cy - r * 0.45}); d1.push_back(V{cx + r * 0.45, cy + r * 0.45});
+        strokeRibbon(d1, std::max(0.9, r * 0.13));
+        std::vector<V> d2; d2.push_back(V{cx + r * 0.45, cy - r * 0.45}); d2.push_back(V{cx - r * 0.45, cy + r * 0.45});
+        strokeRibbon(d2, std::max(0.9, r * 0.13));
+    } else {
+        drawModernCameraAlert(cx, cy, r, th);   // radar / camera, and any unknown class
+    }
+}
 // Lane guidance row (scales cleanly from compact strip to giant full-height <=300m lane view):
 // soft grey (0x0D) inactive lanes, dashed grey dividers, bold vivid BMW amber (0x02) active lanes.
 void drawModernHudLanes(const std::vector<Lane>& lanes, double xLeft, double xRight,
@@ -1112,7 +1230,8 @@ void drawVectorText(double cx, double cy, double h, const std::string& str);
 void renderModernHudScene(unsigned target, bool wantNav, int big, bool hasAngle, long long angle,
                           const std::string& curExits, const std::vector<Lane>& lanes,
                           int speedLimit, int effAlert, const std::string& vecDist,
-                          const hudvec::Theme& th, bool showBigLanes = false) {
+                          const hudvec::Theme& th, bool showBigLanes = false,
+                          bool classicArrow = false, bool usSign = false) {
     clearInst(target);
     g_inst = target; g_item = 0;
     lineWidth(target, 2);
@@ -1132,21 +1251,63 @@ void renderModernHudScene(unsigned target, bool wantNav, int big, bool hasAngle,
             const double lRight = hasBadges ? (manyLanes ? 95.0 : 94.0) : 138.0;
             const double lBot = !vecDist.empty() ? 86.0 : 110.0;
             drawModernHudLanes(lanes, lLeft, lRight, lBot, 16.0, th);
+            if (effAlert == hudset::kAlertClosedLane) {
+                // red blocked-lane X over the rightmost lane slot
+                colour(target, th.alertRing);
+                const double xR = lRight - 6.0, yM = (16.0 + lBot) * 0.5, rr = 9.0;
+                std::vector<V> x1; x1.push_back(V{xR - rr, yM - rr}); x1.push_back(V{xR + rr, yM + rr});
+                strokeRibbon(x1, 2.2);
+                std::vector<V> x2; x2.push_back(V{xR + rr, yM - rr}); x2.push_back(V{xR - rr, yM + rr});
+                strokeRibbon(x2, 2.2);
+            }
         } else {
             const double yTop = 8.0;
             const double yBot = !vecDist.empty() ? 82.0 : 108.0;
-            drawModernHudManeuver(big, hasAngle, angle, curExits, arrowCx, yTop, yBot, th);
+            if (classicArrow) {
+                // Classic 2D: flat filled arrow, no road plane, no extrusion (filled polygons only)
+                colour(target, th.arrowMain);
+                g_inst = target;
+                const double cx2 = arrowCx, cy2 = (yTop + yBot) * 0.52, s2 = (yBot - yTop) * 0.42;
+                std::vector<V> path;
+                double angDeg = 0.0;
+                switch (big) {
+                    case 3: case 5: angDeg = -45; break; case 4: case 6: angDeg = 45; break;
+                    case 7: angDeg = -90; break; case 8: angDeg = 90; break;
+                    case 9: angDeg = -135; break; case 10: angDeg = 135; break;
+                    case 11: case 12: angDeg = 180; break;
+                    default: angDeg = 0; break;
+                }
+                if ((big >= 32 && big <= 35) || (big >= 43 && big <= 46)) {
+                    drawModernDisc(cx2, cy2, s2 * 0.72);
+                    colour(target, th.crossRoad);
+                    drawModernDisc(cx2, cy2, s2 * 0.44);
+                    colour(target, th.arrowMain);
+                    path.push_back(V{cx2, cy2 + s2}); path.push_back(V{cx2, cy2 + s2 * 0.55});
+                    arrowOutline(path, s2 * 0.16, s2 * 0.30, s2 * 0.30, 3);
+                } else if (angDeg == 0) {
+                    path.push_back(V{cx2, cy2 + s2}); path.push_back(V{cx2, cy2 - s2 * 0.55});
+                    arrowOutline(path, s2 * 0.20, s2 * 0.55, s2 * 0.52, 3);
+                } else {
+                    const double sgn = angDeg >= 0 ? 1.0 : -1.0;
+                    path.push_back(V{cx2 - sgn * s2 * 0.25, cy2 + s2});
+                    path.push_back(V{cx2 - sgn * s2 * 0.25, cy2 - s2 * 0.25});
+                    path.push_back(V{cx2 + sgn * s2 * 0.55, cy2 - s2 * 0.25});
+                    arrowOutline(path, s2 * 0.20, s2 * 0.55, s2 * 0.52, 3);
+                }
+            } else {
+                drawModernHudManeuver(big, hasAngle, angle, curExits, arrowCx, yTop, yBot, th);
+            }
         }
 
         if (hasSpeed && hasAlert) {
             // Both stacked vertically on right column with generous ~18 px breathing gap (x=104..141.5)
-            drawModernSpeedSign(123.0, 28.0, 18.5, speedLimit, th);
-            drawModernCameraAlert(123.0, 82.0, 18.0, th);
+            if (usSign) drawModernUsSpeedSign(123.0, 28.0, 18.5, speedLimit, th); else drawModernSpeedSign(123.0, 28.0, 18.5, speedLimit, th);
+            drawAlertIconModern(123.0, 82.0, 18.0, effAlert, th);
         } else if (hasSpeed) {
             // Single badge: dynamically enlarged (~1.6x, x=99.5..142.5)
-            drawModernSpeedSign(121.0, 58.0, 21.5, speedLimit, th);
+            if (usSign) drawModernUsSpeedSign(121.0, 58.0, 21.5, speedLimit, th); else drawModernSpeedSign(121.0, 58.0, 21.5, speedLimit, th);
         } else if (hasAlert) {
-            drawModernCameraAlert(121.0, 59.0, 21.0, th);
+            drawAlertIconModern(121.0, 59.0, 21.0, effAlert, th);
         }
 
         if (!vecDist.empty()) {
@@ -1156,12 +1317,12 @@ void renderModernHudScene(unsigned target, bool wantNav, int big, bool hasAngle,
     } else if (hasBadges) {
         // Cruising without active navigation: full 120x120 canvas -> up to 2x OEM-sized signs!
         if (hasSpeed && hasAlert) {
-            drawModernSpeedSign(84.0, 31.0, 23.5, speedLimit, th);
-            drawModernCameraAlert(84.0, 88.0, 22.5, th);
+            if (usSign) drawModernUsSpeedSign(84.0, 31.0, 23.5, speedLimit, th); else drawModernSpeedSign(84.0, 31.0, 23.5, speedLimit, th);
+            drawAlertIconModern(84.0, 88.0, 22.5, effAlert, th);
         } else if (hasSpeed) {
-            drawModernSpeedSign(84.0, 60.0, 27.0, speedLimit, th);
+            if (usSign) drawModernUsSpeedSign(84.0, 60.0, 27.0, speedLimit, th); else drawModernSpeedSign(84.0, 60.0, 27.0, speedLimit, th);
         } else {
-            drawModernCameraAlert(84.0, 61.0, 26.0, th);
+            drawAlertIconModern(84.0, 61.0, 26.0, effAlert, th);
         }
     }
 }
@@ -1258,9 +1419,9 @@ bool aaRunning() {
 std::string unitText(int u) {
     switch (u) { case 1: return "m"; case 2: case 3: return "km"; case 4: case 5: return "mi"; case 6: return "ft"; case 7: return "yd"; default: return ""; }
 }
-struct SpeedInfo { int limit, alert; bool overspeed; };
+struct SpeedInfo { int limit, alert; bool overspeed; bool usRect; };
 SpeedInfo readSpeedInfo() {
-    SpeedInfo s = { 0, 0, false };
+    SpeedInfo s = { 0, 0, false, false };
     if (access(kHudSpeedOff, F_OK) == 0) return s;
     struct stat st;
     if (stat(kSpeedFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return s;
@@ -1270,6 +1431,7 @@ SpeedInfo readSpeedInfo() {
     while (fgets(line, sizeof(line), f)) {
         if (!strncmp(line, "limit=", 6)) s.limit = atoi(line + 6);
         else if (!strncmp(line, "alert=", 6)) s.alert = atoi(line + 6);
+        else if (!strncmp(line, "unit=", 5)) s.usRect = strncmp(line + 5, "mph", 3) == 0;
     }
     fclose(f);
     if (s.limit < 5 || s.limit > 160) s.limit = 0;
@@ -2138,12 +2300,13 @@ int main(int argc, char** argv) {
     int drawn = -1000; long long drawnAngle = -999; std::string drawnExits, drawnLanes, drawnHudDist;
     int drawnSpeed = -1, drawnAlert = -1; bool drawnNav = false;
     std::string shownStreet = "\x01", shownDist = "\x01", shownUnit = "\x01", shown6waDist = "\x01", shown6waUnit = "\x01", shownShield;
-    int lastBar = -1, drawnThemeKey = -1; unsigned lastBmw = 0;
+    int lastBar = -1, drawnThemeKey = -1, drawnSettingsKey = -1; unsigned lastBmw = 0;
+    long long lastReassert = 0;   // Check Control recovery (discussion 38), see below
     while (!g_stop && (!seconds || nowMs() - t0 < seconds * 1000LL)) {
         const long long t = nowMs();
         Nav n;
         bool haveNav;
-        SpeedInfo sp = { 0, 0, false };
+        SpeedInfo sp = { 0, 0, false, false };
         if (demo) {                                       // keep right onto the motorway, 2 of 4 lanes, counting down
             n = Nav(); haveNav = true; n.mtime = (long)time(0);
             n.status = 1; n.type = 4; n.hasAngle = false; n.angle = 0; n.unit = 1; n.type2 = -1;
@@ -2152,7 +2315,7 @@ int main(int argc, char** argv) {
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
             n.lanes = "1o,1o,3h,3h";
             sp.limit = ((t - t0) / 10000) % 2 ? 90 : 50;
-            sp.alert = (((t - t0) / 10000) % 3 == 1) ? 1 : 0;
+            sp.alert = (int)(((t - t0) / 10000) % 5);   // demo cycles none/police/radar/construction/closed
             n.speedLimit = sp.limit;
             if (g_mode != kMode6wb) {                     // 6WA / HUD: a different maneuver every 10 s, Estonian names + lanes + speed
                 static const int types[6] = { 8, 7, 1, 34, 4, 39 };   // right, left, straight, roundabout, keep right, goal
@@ -2169,7 +2332,10 @@ int main(int argc, char** argv) {
         }
         const bool lanesEnabled = access(kHudLanesOff, F_OK) != 0;
         const std::string effLanes = lanesEnabled ? n.lanes : std::string();
-        const int effAlert = (sp.alert > 0) ? 1 : 0;
+        const hudset::Settings hset = readHudSettings();
+        const int effAlert = hudset::visibleAlert(hset, sp.alert);
+        const bool usSign = hudset::renderUsSign(hset, sp.usRect);
+        const int curSettingsKey = settingsKey(hset) * 2 + (usSign ? 1 : 0);
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
@@ -2228,14 +2394,16 @@ int main(int argc, char** argv) {
 
                 if (wantNav != drawnNav || big != drawn || ang != drawnAngle || curExits != drawnExits ||
                     curLanes != drawnLanes || sp.limit != drawnSpeed || effAlert != drawnAlert ||
-                    vecDist != drawnHudDist || curThemeKey != drawnThemeKey || showBigLanes != drawnBigLanes) {
+                    vecDist != drawnHudDist || curThemeKey != drawnThemeKey || showBigLanes != drawnBigLanes ||
+                    curSettingsKey != drawnSettingsKey) {
                     const unsigned target = (curHudBuf == g_hud.draw) ? g_hud.other : g_hud.draw;
                     printf("[cluster] HUD draw: nav=%d type=%d dist='%s' lanes='%s' bigLanes=%d speed=%d alert=%d theme=%s (buf %02X)\n",
                            wantNav ? 1 : 0, big, distFull.c_str(), curLanes.c_str(), showBigLanes ? 1 : 0,
                            sp.limit, effAlert, curTheme.name, target);
                     std::vector<Lane> lanes = wantNav ? parseLanes(curLanes) : std::vector<Lane>();
                     renderModernHudScene(target, wantNav, big, n.hasAngle, n.angle, curExits, lanes,
-                                         sp.limit, effAlert, vecDist, curTheme, showBigLanes);
+                                         sp.limit, effAlert, vecDist, curTheme, showBigLanes,
+                                         hset.arrow == hudset::kArrowClassic, usSign);
                     swapInst(curHudBuf, target);
                     clearInst(curHudBuf);
                     curHudBuf = target;
@@ -2243,6 +2411,7 @@ int main(int argc, char** argv) {
                     drawnNav = wantNav; drawn = big; drawnAngle = ang; drawnExits = curExits;
                     drawnLanes = curLanes; drawnSpeed = sp.limit; drawnAlert = effAlert;
                     drawnHudDist = vecDist; drawnThemeKey = curThemeKey; drawnBigLanes = showBigLanes;
+                    drawnSettingsKey = curSettingsKey;
                 }
                 if (wantNav && !barShown) {
                     hudSubVisible(true);
@@ -2280,7 +2449,9 @@ int main(int argc, char** argv) {
                 }
             } else if (g_mode == kMode6wa) {
                 if (wantNav != drawnNav || big != drawn || ang != drawnAngle || curExits != drawnExits ||
-                    curLanes != drawnLanes || sp.limit != drawnSpeed || effAlert != drawnAlert) {
+                    curLanes != drawnLanes || sp.limit != drawnSpeed || effAlert != drawnAlert ||
+                    curSettingsKey != drawnSettingsKey) {
+                    drawnSettingsKey = curSettingsKey;
                     std::vector<Lane> lanes = parseLanes(curLanes);
                     const unsigned nextBuf = (cur6waBuf == k6waDrawA) ? k6waDrawB : k6waDrawA;
                     printf("[cluster] 6WA draw: nav=%d type=%d lanes='%s' speed=%d alert=%d (buf %02X)\n",
@@ -2299,10 +2470,14 @@ int main(int argc, char** argv) {
                         if (sp.limit > 0) drawVectorSpeedSign(cx, 72, 19, sp.limit, sp.overspeed);
                         if (effAlert > 0) drawVectorAlert(sp.limit > 0 ? 108 : 86, 72, 14);
                     }
-                    swapInst(cur6waBuf, nextBuf);
+                    if (hudset::drawCluster(hset)) {
+                        swapInst(cur6waBuf, nextBuf);
+                    } else {
+                        clearInst(nextBuf);   // HUD-only routing: cluster pair stays clean
+                    }
                     clearInst(cur6waBuf);
                     cur6waBuf = nextBuf;
-                    if (g_6waHud) {   // mirror onto 0x07/0x08 windscreen HUD double-buffer
+                    if (g_6waHud && hudset::drawHud(hset)) {   // mirror onto 0x07/0x08 windscreen HUD double-buffer
                         const unsigned nextHud = (cur6waHudBuf == k6waHudA) ? k6waHudB : k6waHudA;
                         g_inst = nextHud; g_item = 0;
                         clearInst(nextHud);
@@ -2382,6 +2557,20 @@ int main(int argc, char** argv) {
                     if (!barShown) { visible(kBar, true); barShown = true; }
                 } else if (barShown) { visible(kBar, false); barShown = false; lastBar = -1; }
             }
+        }
+        // Check Control recovery (discussion 38): a seatbelt/low-fuel/PDC warning takes over the HUD or
+        // cluster for a few seconds and can leave the arrow tiny, orange, or gone; it only recovered at
+        // the next maneuver because redraws are change-driven. While guidance is shown, re-assert the
+        // whole picture every 5 s by invalidating the drawn state: one redraw burst, then silence.
+        // 5 s is the interval the reporter suggested; steady state otherwise sends nothing.
+        if (want && shown && wantNav && t - lastReassert >= 5000) {
+            lastReassert = t;
+            drawn = -1000; drawnSpeed = -1; drawnAlert = -1; drawnNav = false; drawnThemeKey = -1;
+            drawnSettingsKey = -1; lastBar = -1; drawnLanes = "\x01"; drawnHudDist = "\x01";
+            shownStreet = shownDist = shownUnit = shown6waDist = shown6waUnit = "\x01"; shownShield.clear();
+            if (g_mode == kModeHud) { visible(g_hud.area, true); visible(g_hud.street, true); }
+            else if (g_mode == kMode6wa) { visible(k6waArea, true); visible(k6waDist, true); visible(k6waUnit, true); }
+            else { visible(kArea, true); visible(kDraw, true); visible(kStreet, true); visible(kDist, true); visible(kUnit, true); }
         }
         if (!want && shown) {
             if (!bmw) {
