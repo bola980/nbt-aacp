@@ -518,7 +518,12 @@ static int sli_classify_alert(const uint8_t* yp, int ystride, const uint8_t* up,
                               int w, int h, int sign_cx, int sign_cy, int sign_ry)
 {
     const int max_x = (w * 42) / 100, max_y = h < 165 ? h - 8 : 165;
-    int amber = 0, blue = 0, red = 0, dark = 0;
+    /* Colour counts plus bounding boxes. A badge is compact; a blue route line, red road, or dark
+     * map furniture spread over the whole banner must not become an alert class. Dark pixels only
+     * count inside the amber badge box, where construction stripes would be. */
+    int count[3] = { 0, 0, 0 };       /* amber, blue, red */
+    int x0[3], x1[3], y0[3], y1[3];
+    for (int i = 0; i < 3; ++i) { x0[i] = w; x1[i] = -1; y0[i] = h; y1[i] = -1; }
     for (int y = 18; y < max_y; y += 3) {
         for (int x = 18; x < max_x; x += 3) {
             if (sign_ry > 0 && abs(x - sign_cx) <= sign_ry + 10 && abs(y - sign_cy) <= sign_ry + 10)
@@ -526,22 +531,45 @@ static int sli_classify_alert(const uint8_t* yp, int ystride, const uint8_t* up,
             const int yv = yp[y * ystride + x];
             const int uv = up[(y >> 1) * uvstride + (x >> 1)];
             const int vv = vp[(y >> 1) * uvstride + (x >> 1)];
+            int cls = -1;
             if (yv >= 120 && yv <= 220 && vv >= 158 && uv <= 92 && (vv - uv) >= 72)
-                ++amber;
+                cls = 0;
             else if (uv >= 160 && vv <= 110 && (uv - vv) >= 55 && yv >= 40 && yv <= 200)
-                ++blue;
+                cls = 1;
             else if (sli_is_red(yv, uv, vv) && yv <= 170)
-                ++red;
-            else if (yv < 60)
-                ++dark;
+                cls = 2;
+            if (cls < 0)
+                continue;
+            ++count[cls];
+            if (x < x0[cls]) x0[cls] = x;
+            if (x > x1[cls]) x1[cls] = x;
+            if (y < y0[cls]) y0[cls] = y;
+            if (y > y1[cls]) y1[cls] = y;
         }
     }
+    int compact[3] = { 0, 0, 0 };
+    for (int i = 0; i < 3; ++i) {
+        if (count[i] <= 0)
+            continue;
+        const int bw = x1[i] - x0[i] + 1, bh = y1[i] - y0[i] + 1;
+        const int cells = ((bw + 2) / 3) * ((bh + 2) / 3);
+        compact[i] = bw <= 190 && bh <= 150 && cells > 0 && count[i] * 4 >= cells;
+    }
+    const int amber = compact[0] ? count[0] : 0;
+    const int blue = compact[1] ? count[1] : 0;
+    const int red = compact[2] ? count[2] : 0;
     if (blue >= 40 && blue > amber)
         return SLI_ALERT_POLICE;
     if (red >= 40 && red > amber)
         return SLI_ALERT_CLOSED_LANE;
-    if (amber >= 48 && amber <= 700)
-        return dark >= 60 ? SLI_ALERT_CONSTRUCTION : SLI_ALERT_RADAR;
+    if (amber >= 48 && amber <= 700) {
+        int dark = 0;
+        for (int y = y0[0]; y <= y1[0]; y += 3)
+            for (int x = x0[0]; x <= x1[0]; x += 3)
+                if (yp[y * ystride + x] < 60)
+                    ++dark;
+        return dark >= 45 && dark * 100 >= amber * 35 ? SLI_ALERT_CONSTRUCTION : SLI_ALERT_RADAR;
+    }
     return SLI_ALERT_NONE;
 }
 

@@ -166,6 +166,13 @@ int main(void) {
     printf("closed badge: alert=%d\n", alert);
     CHECK(alert == SLI_ALERT_CLOSED_LANE);
 
+    /* Amber camera badge on a dark map/banner: dark pixels outside the badge are not stripes. */
+    blank(); rect(0, 0, 560, 64, 10, 40, 35); rect(180, 70, 520, 150, 15, 15, 15);
+    disc(90, 105, 28, 245, 150, 20); rect(86, 88, 94, 112, 20, 20, 20); rect(86, 118, 94, 126, 20, 20, 20);
+    v = analyze(&alert, &us);
+    printf("radar badge on dark map: alert=%d\n", alert);
+    CHECK(alert == SLI_ALERT_RADAR);
+
     blank(); disc(90, 80, 38, 245, 150, 20);                /* amber with dark stripes: construction */
     for (int i = 0; i < 4; ++i) rect(58 + i * 18, 52, 66 + i * 18, 108, 20, 20, 20);
     v = analyze(&alert, &us);
