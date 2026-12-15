@@ -878,6 +878,7 @@ bool (*const kTripFns[kTrips])(void*,const bmw::BasicString<unsigned short>&)={&
 // Car GPS via CDS (navigation.GPSPosition + navigation.GPSExtendedInfo + driving.speedActual -> /fs/ram3/nbt-aa-gps).
 // Used when "Use car GPS (Android Auto)" is ticked in Advanced (flag car-gps-on).
 char g_gpsPosJson[160] = "", g_gpsExtJson[160] = "";
+long long g_gpsPosMs = 0;   // wall-clock ms when the current GPSPosition was received: the fix time
 bool g_gpsPosLogged = false, g_gpsExtLogged = false;
 
 static double absD(double x) { return x < 0.0 ? -x : x; }
@@ -934,9 +935,19 @@ void writeGpsFile() {
         hasAlt = 1;
     }
 
-    char line[128];
-    const int n = snprintf(line, sizeof(line), "%d %d %d %d %d %d %d\n",
-                           latE7, lonE7, speedE3, bearingE6, hasBearing, altE2, hasAlt);
+    // Accuracy only when the car reports it in metres; unknown stays -1, never a fabricated value.
+    int accuracyE3 = -1;
+    double acc = 0;
+    if (g_gpsExtJson[0] && (parseJsonNum(g_gpsExtJson, "accuracy", &acc) ||
+                            parseJsonNum(g_gpsExtJson, "horizontalAccuracy", &acc) ||
+                            parseJsonNum(g_gpsExtJson, "positionAccuracy", &acc)) &&
+        acc >= 0.0 && acc <= 1000.0)
+        accuracyE3 = (int)(acc * 1000.0 + 0.5);
+
+    char line[192];
+    const int n = snprintf(line, sizeof(line), "%d %d %d %d %d %d %d %lld %d\n",
+                           latE7, lonE7, speedE3, bearingE6, hasBearing, altE2, hasAlt,
+                           g_gpsPosMs, accuracyE3);
     if (n > 0) {
         const int fd = open("/fs/ram3/nbt-aa-gps.new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {
@@ -953,6 +964,8 @@ void writeGpsFile() {
 
 bool onGpsPos(void*, const bmw::BasicString<unsigned short>& v) {
     cdsText(v, g_gpsPosJson, sizeof(g_gpsPosJson));
+    { struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
+      g_gpsPosMs = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
     if (!g_gpsPosLogged) {
         g_gpsPosLogged = true;
         plog("CDS navigation.GPSPosition: first update received", 0);

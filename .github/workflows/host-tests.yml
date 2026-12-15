@@ -46,6 +46,12 @@ jobs:
           gcc -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_sli test_sli_host.c -lpthread -lm
           ASAN_OPTIONS=detect_leaks=0 /tmp/test_sli
 
+      - name: GPS freshness host test
+        working-directory: src/android_auto
+        run: |
+          g++ -std=gnu++0x -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_gps_freshness test_gps_freshness_host.cpp
+          ASAN_OPTIONS=detect_leaks=0 /tmp/test_gps_freshness
+
       - name: Plugin resources build
         working-directory: src/idrive
         run: python3 make_aa_entry_resources.py /tmp/aa-res
