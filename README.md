@@ -13,10 +13,12 @@ Toggles: Use car GPS, Show lane guidance on HUD, Show Waze/Maps speed limit on H
 Scrollable Fault Codes (Read DTCs) and Scan HUD IDs directly in iDrive.
 HUD & Cluster submenu: display routing (follow the car HUD setting, HUD only, cluster only), arrow style
 (3D perspective or classic 2D), speed-limit sign family (auto, US MPH, EU km/h), and per-class Waze alert
-toggles (police, radar/cameras, construction, closed lanes), applied live without a reboot. Routing is
-exact where both buffer pairs exist (6WA cluster plus HUD mirror); on dedicated HUD and 6WB layouts the
-opposite explicit choice suppresses guidance instead of showing it on the surface kept clean, because
-those layouts have no renderer for the other surface yet.
+toggles (police, radar/cameras, construction, closed lanes), applied live without a reboot. Routing
+reaches every renderer the car actually has: on 6WA plus HUD mirror both buffer pairs exist and the car
+gates follow mode; on 6WB plus windscreen HUD the dedicated HUD renderer is probed at start, so HUD only
+renders on the HUD and cluster only on the 6WB, with the abandoned surface cleared on every switch. An
+explicit choice for a surface the car does not have suppresses guidance instead of showing it on the
+surface kept clean. The 6WB plus HUD path is packet-verified on the bench and awaits car validation.
 US MUTCD rectangular MPH signs are detected and rendered alongside EU red-ring signs; alert badges are
 classified by class with distinct vector icons (experimental, colour evidence, synthetic-frame verified).
 Guidance re-asserts itself every 5 s, so a Check Control takeover no longer leaves a stuck arrow.
