@@ -14,6 +14,11 @@
 >   - Live **Cluster mode selector** (`Auto / 6WA / 6WB / HUD F15 / HUD F11`) + **30 s HUD Demo** directly in iDrive.
 >   - Live toggles: **Use car GPS (Android Auto)**, **Show lane guidance on HUD**, **Show Waze/Maps speed limit on HUD**, and **HUD top line** mode.
 >   - Scrollable **Fault codes (DTCs)** and **Scan HUD IDs** directly in iDrive.
+> - **HUD & Cluster submenu:** display routing (follow the car HUD setting, HUD only, cluster only), arrow style (3D perspective or classic 2D), speed-limit sign family (auto, US MPH, EU km/h), and per-class Waze alert toggles (police, radar/cameras, construction, closed lanes), applied live without a reboot. Routing reaches every renderer the car actually has: on 6WA plus HUD mirror both buffer pairs exist and the car gates follow mode; on 6WB plus windscreen HUD the dedicated HUD renderer is probed at start, so HUD only renders on the HUD and cluster only on the 6WB, with the abandoned surface cleared on every switch. An explicit choice for a surface the car does not have suppresses guidance instead of showing it on the surface kept clean. The 6WB plus HUD path is packet-verified on the bench and awaits car validation.
+> - **US MUTCD rectangular MPH signs** are detected and rendered alongside EU red-ring signs; alert badges are classified by class with distinct vector icons (experimental, colour evidence, synthetic-frame verified).
+> - **Street Names on HUD** (in the HUD & Cluster submenu) is the top line's master off: unticked, the top line stays blank whatever the HUD top line selector says; cycling the selector re-enables it. The selector governs the top line's content, the toggle only gates it.
+> - Guidance re-asserts itself every 5 s, so a Check Control takeover no longer leaves a stuck arrow.
+>
 > - **Licence for fork additions:** All original code remains under the upstream `valinet/nbt-aacp` licence (PolyForm Noncommercial 1.0.0 + GPL-3.0). Fork additions are dual-licensed under the upstream licence and **MIT** so upstream maintainers are welcome to merge anything useful.
 
 # NBT CarPlay / Android Auto

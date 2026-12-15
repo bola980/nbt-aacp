@@ -37,8 +37,9 @@ cluster's speed limit display cannot be fed from the phone.
   for 15 s.
 - While iDrive's own navigation guides, it draws into the same places. The plug-in sees that and leaves the cluster to
   iDrive for the next 20 s, again and again while iDrive draws.
-- A Check Control message can take over the head-up display for a few seconds. Afterwards the arrow comes back with
-  the next maneuver.
+- A Check Control message can take over the head-up display for a few seconds and can leave the arrow tiny,
+  orange, or gone (discussion 38). While guidance is shown, the whole picture is re-asserted every 5 s, so it
+  recovers on its own instead of at the next maneuver.
 
 ## 6WA or 6WB: how the plug-in tells
 
