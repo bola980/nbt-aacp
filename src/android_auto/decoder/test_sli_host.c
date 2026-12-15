@@ -22,13 +22,16 @@
 static struct { int bench; } g_opt = { 0 };
 static volatile int g_quit = 0;
 static void say(const char *fmt, ...) { (void)fmt; }
+static long long g_fake_ms = 0;   /* nonzero: the AU-stream test drives a fake clock */
 static long long now_ms(void) {
+    if (g_fake_ms)
+        return g_fake_ms;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 static int shown_rows(int h) { return h; }
-typedef struct AVCodec AVCodec;
+typedef struct AVCodec { int id; } AVCodec;
 typedef struct { int flags, skip_frame, skip_loop_filter, thread_count; } AVCodecContext;
 typedef struct { uint8_t *data[8]; int linesize[8]; int width, height, format; } AVFrame;
 typedef struct { uint8_t *data; int size; } AVPacket;
@@ -39,14 +42,30 @@ typedef struct { uint8_t *data; int size; } AVPacket;
 #define AVDISCARD_NONREF 16
 #define AV_PIX_FMT_YUV420P 0
 #define AV_PIX_FMT_YUVJ420P 12
-static AVCodec *avcodec_find_decoder(int id) { (void)id; return 0; }
-static AVCodecContext *avcodec_alloc_context3(AVCodec *c) { (void)c; return 0; }
-static int avcodec_open2(AVCodecContext *c, AVCodec *co, void *o) { (void)c; (void)co; (void)o; return -1; }
+/* Counting decoder stub: the AU-stream test asserts how many frames the worker actually decodes. */
+static AVCodec g_stub_codec;
+static AVCodecContext g_stub_ctx;
+static AVFrame g_stub_frame;
+static uint8_t g_stub_y[640 * 360], g_stub_u[320 * 180], g_stub_v[320 * 180];
+static volatile int g_decode_count = 0;
+static AVCodec *avcodec_find_decoder(int id) { (void)id; return &g_stub_codec; }
+static AVCodecContext *avcodec_alloc_context3(AVCodec *c) { (void)c; return &g_stub_ctx; }
+static int avcodec_open2(AVCodecContext *c, AVCodec *co, void *o) { (void)c; (void)co; (void)o; return 0; }
 static void avcodec_free_context(AVCodecContext **c) { (void)c; }
+static void avcodec_flush_buffers(AVCodecContext *c) { (void)c; }
 static int avcodec_decode_video2(AVCodecContext *c, AVFrame *f, int *g, AVPacket *p) {
-    (void)c; (void)f; (void)g; (void)p; return -1;
+    (void)c; (void)p;
+    ++g_decode_count;
+    memset(g_stub_y, 90, sizeof(g_stub_y));
+    memset(g_stub_u, 128, sizeof(g_stub_u));
+    memset(g_stub_v, 128, sizeof(g_stub_v));
+    f->data[0] = g_stub_y; f->data[1] = g_stub_u; f->data[2] = g_stub_v;
+    f->linesize[0] = 640; f->linesize[1] = 320; f->linesize[2] = 320;
+    f->width = 640; f->height = 360; f->format = AV_PIX_FMT_YUV420P;
+    *g = 1;
+    return p->size;
 }
-static AVFrame *av_frame_alloc(void) { return 0; }
+static AVFrame *av_frame_alloc(void) { return &g_stub_frame; }
 static void av_frame_free(AVFrame **f) { (void)f; }
 static void av_init_packet(AVPacket *p) { (void)p; }
 
@@ -325,6 +344,63 @@ int main(void) {
     v = analyze(&alert, &us);
     printf("route line: alert=%d\n", alert);
     CHECK(alert == 0);
+    /* ---- hardware-mode AU stream: only IDR access units may reach the decoder ---- */
+    CHECK(sli_should_queue(1, 100000, 0) == 1);
+    CHECK(sli_should_queue(0, 100000, 0) == 0);
+    CHECK(sli_should_queue(1, 100500, 100000) == 0);          /* inside the 900 ms cap */
+    CHECK(sli_should_queue(1, 100900, 100000) == 1);
+    CHECK(sli_required_hits(400) == 2 && sli_required_hits(5000) == 1);
+    CHECK(sli_expiry_ms(400) == 9000 && sli_expiry_ms(5000) == 15000 && sli_expiry_ms(60000) == 45000);
+
+    {
+        static const uint8_t sps[] = { 0, 0, 0, 1, 0x67, 0x64, 0x00, 0x28, 0xac };
+        static const uint8_t pps[] = { 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80 };
+        static const uint8_t idr[] = { 0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0xa0 };
+        static const uint8_t pfr[] = { 0, 0, 0, 1, 0x41, 0x9a, 0x22, 0x11 };
+        g_fake_ms = 1000000;
+        sli_on_nal(sps, sizeof(sps));
+        sli_on_nal(pps, sizeof(pps));
+        /* two GOPs of IDR + 29 P at 33 ms steps: IDRs land 990 ms apart, both queue, no P decodes */
+        for (int gop = 0; gop < 2; ++gop) {
+            sli_on_nal(idr, sizeof(idr));
+            sli_before_decode(idr, sizeof(idr), 1);
+            for (int i = 0; i < 29; ++i) {
+                g_fake_ms += 33;
+                sli_on_nal(pfr, sizeof(pfr));
+                sli_before_decode(pfr, sizeof(pfr), 1);
+            }
+            g_fake_ms += 33;
+        }
+        for (int w = 0; w < 200 && g_decode_count < 2; ++w)
+            usleep(10000);
+        printf("AU stream: decoded=%d (want 2 IDR, 0 of 58 P)\n", g_decode_count);
+        CHECK(g_decode_count == 2);
+        /* two IDRs 200 ms apart: the cap queues only the first */
+        g_fake_ms += 5000;
+        sli_on_nal(idr, sizeof(idr));
+        sli_before_decode(idr, sizeof(idr), 1);
+        g_fake_ms += 200;
+        sli_on_nal(idr, sizeof(idr));
+        sli_before_decode(idr, sizeof(idr), 1);
+        for (int w = 0; w < 200 && g_decode_count < 3; ++w)
+            usleep(10000);
+        usleep(100000);
+        printf("AU stream after cap test: decoded=%d (want 3)\n", g_decode_count);
+        CHECK(g_decode_count == 3);
+        /* P-only stream queues nothing */
+        for (int i = 0; i < 30; ++i) {
+            g_fake_ms += 33;
+            sli_on_nal(pfr, sizeof(pfr));
+            sli_before_decode(pfr, sizeof(pfr), 1);
+        }
+        usleep(100000);
+        CHECK(g_decode_count == 3);
+        g_quit = 1;
+        pthread_mutex_lock(&g_sli.lock);
+        pthread_cond_broadcast(&g_sli.cond);
+        pthread_mutex_unlock(&g_sli.lock);
+        usleep(50000);
+    }
 
     /* genuine-AA geometry: tiny plaque/sign digits, split-pane corner, hard-hat card icon */
     blank(); us_plaque(30, 1150, 36, 40, 2);                /* small AA plaque */

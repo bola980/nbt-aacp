@@ -1,11 +1,17 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* nbt_sli.h: Zero-lag background Waze / Google Maps Speed Limit & Alert detector for BMW HUD / cluster.
+/* nbt_sli.h: background Waze / Google Maps Speed Limit & Alert detector for BMW HUD / cluster.
  *
- * Runs in a detached lower-priority (~1 Hz) background thread so the main H.264 decode, libnmsdk display,
- * and iDrive threads never stall.
- * - In hardware decode mode (--hw, VDPAU), tracks SPS/PPS and decodes reference frames in a background FFmpeg
- *   context with loop-filter disabled, analyzing ~1 frame/sec.
- * - In software decode mode (--sw), copies the top YUV420 planes directly at ~1.1 s intervals.
+ * Runs in a detached background thread. The main H.264 decode and display path only hand it work:
+ * - In hardware decode mode (--hw, VDPAU) there are no CPU pixels, so the detector software-decodes in
+ *   its own FFmpeg context, but only IDR access units, at most one per SLI_IDR_MIN_INTERVAL_MS. An IDR
+ *   is intra-only and decodable alone with the cached SPS/PPS; decoding the reference chain between
+ *   IDRs would be a second full-rate H.264 decode, which is what --hw exists to avoid. The analysis
+ *   cadence is therefore the phone's IDR cadence, capped near 1 Hz: if the phone sends IDRs rarely,
+ *   sign updates are rare too. There is no safe way to request an IDR from here (the only lever is a
+ *   video-focus toggle in the capture process, which visibly pauses the picture), so the worker logs
+ *   the observed IDR interval for car measurement, confirms a reading on a single IDR frame when the
+ *   cadence is slow, and scales its expiry with the cadence instead of fighting it.
+ * - In software decode mode (--sw), copies the YUV420 planes of the main decode at most every 400 ms.
  * Detects European red-ring + white-disc speed limit signs (5..130 km/h), US MPH signs (banded MUTCD
  * and Waze's numeral-only plaque), and Waze alert icons classified by connected-component shape and
  * colour (police/radar/construction/closed lane, experimental),
@@ -22,6 +28,7 @@
 #define SLI_RING_BYTES (1536 * 1024)
 #define SLI_MAX_W 1280
 #define SLI_MAX_H 544
+#define SLI_IDR_MIN_INTERVAL_MS 900   /* hardware mode: at most one IDR decode per interval, near 1 Hz */
 
 static struct {
     pthread_mutex_t lock;
@@ -47,12 +54,46 @@ static struct {
     uint8_t y_buf[SLI_MAX_W * SLI_MAX_H];
     uint8_t u_buf[(SLI_MAX_W / 2) * (SLI_MAX_H / 2)];
     uint8_t v_buf[(SLI_MAX_W / 2) * (SLI_MAX_H / 2)];
+
+    /* hardware-mode IDR cadence: queue cap plus observed-interval logging for car measurement */
+    long long last_idr_queue_ms, last_idr_ms, last_idr_log_ms;
+    unsigned idr_count;
 } g_sli = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0,
     {0}, 0, {0}, 0,
     0, 0, 0, 1, 0, 0, 0, {0}, {0}, {0},
-    0, 0, 0, {0}, {0}, {0}
+    0, 0, 0, {0}, {0}, {0},
+    0, 0, 0, 0
 };
+
+/* Queue decision for hardware mode: only IDR access units, at most one per interval. A non-IDR AU is
+ * never queued, because decoding it correctly would require decoding every reference frame before it. */
+static int sli_should_queue(int is_idr, long long now, long long last_queued_ms)
+{
+    if (!is_idr)
+        return 0;
+    if (last_queued_ms && now - last_queued_ms < SLI_IDR_MIN_INTERVAL_MS)
+        return 0;
+    return 1;
+}
+
+/* Confirmation and expiry follow the analysis cadence. At a fast cadence two agreeing frames are
+ * cheap insurance against a misread; at IDR cadence a second frame can be many seconds away, and an
+ * IDR frame is exact (no reference drift), so one reading confirms. Expiry scales the same way so a
+ * long GOP does not blank a limit between IDRs, capped so a stale limit cannot live indefinitely. */
+static int sli_required_hits(long long analyze_gap_ms)
+{
+    return analyze_gap_ms > 2500 ? 1 : 2;
+}
+static long long sli_expiry_ms(long long analyze_gap_ms)
+{
+    long long e = 3 * analyze_gap_ms;
+    if (e < 9000)
+        e = 9000;
+    if (e > 45000)
+        e = 45000;
+    return e;
+}
 
 /* 16-angle unit circle scaled by 1024 */
 static const int kSliCos16[16] = {
@@ -1719,7 +1760,7 @@ static void* sli_worker(void* arg)
     int cur_limit = 0, cur_alert = 0, cur_us = 0, cand_limit = 0, cand_hits = 0, cand_us = 0;
     int cand_alert = 0, cand_alert_hits = 0;
     int logged_limit = -1, logged_alert = -1;
-    long long last_seen_ms = 0, last_analyze_ms = 0;
+    long long last_seen_ms = 0, last_analyze_ms = 0, analyze_gap_ms = 0;
 
     for (;;) {
         int job = 0, do_flush = 0;
@@ -1808,16 +1849,17 @@ static void* sli_worker(void* arg)
                     continue;
                 }
             }
+            /* Every queued AU is an IDR (sli_should_queue), so every decode is an analysis frame;
+             * the rate is bounded at queue time, not by decoding and then discarding. Flush first:
+             * an IDR needs no references, and stale DPB state from a previous GOP must not leak in. */
+            avcodec_flush_buffers(dec);
             AVPacket pkt;
             av_init_packet(&pkt);
             pkt.data = local_pkt;
             pkt.size = (int)plen;
             int got = 0;
             avcodec_decode_video2(dec, frame, &got, &pkt);
-            const long long now_chk = now_ms();
-            if (got && now_chk - last_analyze_ms >= 350 &&
-                (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
-                last_analyze_ms = now_chk;
+            if (got && (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
                 det_speed = sli_analyze_yuv2(frame->data[0], frame->linesize[0],
                                              frame->data[1], frame->data[2], frame->linesize[1],
                                              frame->width, shown_rows(frame->height), &det_alert, &det_us);
@@ -1834,6 +1876,10 @@ static void* sli_worker(void* arg)
             continue;
 
         const long long now = now_ms();
+        if (last_analyze_ms)
+            analyze_gap_ms = now - last_analyze_ms;
+        last_analyze_ms = now;
+        const int required_hits = sli_required_hits(analyze_gap_ms);
         /* Session ended while this job was in flight: never resurrect its state. */
         pthread_mutex_lock(&g_sli.lock);
         const int stale = (gen != g_sli.generation);
@@ -1848,29 +1894,29 @@ static void* sli_worker(void* arg)
                 last_seen_ms = now;
                 cand_limit = det_speed;
                 cand_us = det_us;
-                cand_hits = 2;
+                cand_hits = required_hits;
             } else {
                 cand_hits = (det_speed == cand_limit && det_us == cand_us) ? cand_hits + 1 : 1;
                 cand_limit = det_speed;
                 cand_us = det_us;
-                if (cand_hits >= 2) {
+                if (cand_hits >= required_hits) {
                     cur_limit = det_speed;
                     cur_us = det_us;
                     last_seen_ms = now;
                 }
             }
-        } else if (cur_limit > 0 && now - last_seen_ms > 9000) {
+        } else if (cur_limit > 0 && now - last_seen_ms > sli_expiry_ms(analyze_gap_ms)) {
             cur_limit = 0;
             cand_limit = 0;
             cand_hits = 0;
         }
         if (det_alert == cur_alert) {
             cand_alert = det_alert;
-            cand_alert_hits = 2;
+            cand_alert_hits = required_hits;
         } else {
             cand_alert_hits = (det_alert == cand_alert) ? cand_alert_hits + 1 : 1;
             cand_alert = det_alert;
-            if (cand_alert_hits >= 2)
+            if (cand_alert_hits >= required_hits)
                 cur_alert = det_alert;
         }
 
@@ -1932,8 +1978,23 @@ static void sli_before_decode(const uint8_t* au, size_t len, int hw_active)
     g_sli.au_has_idr = 0;
     if (g_opt.bench || !hw_active || !g_sli.sps_len || !g_sli.pps_len || !len)
         return;
+    /* IDR-only: a non-IDR AU returns before any syscall or copy on the main decode thread. Decoding
+     * it would require the whole reference chain, a second full-rate decode (see the header). */
+    const long long now = now_ms();
+    if (is_idr) {
+        ++g_sli.idr_count;
+        if (g_sli.last_idr_ms && now - g_sli.last_idr_log_ms >= 30000) {
+            g_sli.last_idr_log_ms = now;
+            say("sli: idr #%u, interval %lld ms (analysis cadence in hw mode)",
+                g_sli.idr_count, now - g_sli.last_idr_ms);
+        }
+        g_sli.last_idr_ms = now;
+    }
+    if (!sli_should_queue(is_idr, now, g_sli.last_idr_queue_ms))
+        return;
     if (access(SLI_OFF_FLAG, F_OK) == 0)
         return;
+    g_sli.last_idr_queue_ms = now;
     const size_t extra = is_idr ? (g_sli.sps_len + g_sli.pps_len) : 0;
     const size_t total = extra + len;
     if (total > SLI_MAX_PKT) {
@@ -2049,6 +2110,8 @@ static void sli_session_end(void)
     g_sli.sps_len = 0;
     g_sli.pps_len = 0;
     g_sli.au_has_idr = 0;
+    g_sli.last_idr_queue_ms = 0;   /* first IDR of the next session queues at once */
+    g_sli.last_idr_ms = 0;
     unlink(SLI_OUT_FILE);
 }
 
