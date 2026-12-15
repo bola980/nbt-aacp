@@ -143,7 +143,11 @@ inline Theme loadTheme() {
 }
 
 inline int themeKey(const Theme& t) {
-    return ((int)t.arrowMain << 16) | ((int)t.arrowBevel << 8) | (int)t.laneActive;
+    int k = 0;
+    const uint8_t f[] = {t.arrowMain, t.arrowBevel, t.crossRoad, t.laneActive, t.laneInactive,
+                         t.laneDivider, t.speedRing, t.speedDisc, t.alertRing, t.alertFill};
+    for (size_t i = 0; i < sizeof(f); ++i) k = k * 17 + f[i];
+    return k;
 }
 
 } // namespace hudvec
