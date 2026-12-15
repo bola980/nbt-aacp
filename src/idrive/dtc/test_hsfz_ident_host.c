@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for hsfz_ident.h: only a framed HSFZ identification reply with a vehicle identity
  * marker that is not the head unit itself may pass.
  * Build: gcc -O1 -Wall -Wextra -o /tmp/test_hsfz_ident test_hsfz_ident_host.c

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for cluster_lifecycle.hpp: generation supersession, stale finish, spawn rollback,
 // cluster-off decisions.
 // Build: g++ -std=gnu++0x -O1 -Wall -Wextra -o /tmp/test_cluster_lifecycle test_cluster_lifecycle_host.cpp

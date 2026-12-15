@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for gps_freshness.hpp.
 // Build: g++ -std=gnu++0x -O1 -Wall -Wextra -o /tmp/test_gps_freshness test_gps_freshness_host.cpp
 #include "gps_freshness.hpp"

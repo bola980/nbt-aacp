@@ -23,8 +23,9 @@ Attribution for the HUD and cluster work in this fork:
 Fork additions under the same PolyForm Noncommercial 1.0.0 license, each
 carrying its own SPDX header: `src/android_auto/knob/hud_settings.hpp`,
 `src/android_auto/knob/hud_rgb_renderer.hpp`,
-`src/android_auto/decoder/nbt_sli.h`, `src/idrive/dtc/nbt_dtc.c`, and their
-host tests. GPL-3.0-only parts remain listed under GPLv3 parts below, with
+`src/android_auto/decoder/nbt_sli.h`, `src/android_auto/gps_freshness.hpp`,
+`src/idrive/cluster_lifecycle.hpp`, `src/idrive/dtc/nbt_dtc.c`,
+`src/idrive/dtc/hsfz_ident.h`, and their host tests. GPL-3.0-only parts remain listed under GPLv3 parts below, with
 their license text in LICENSE-GPL-3.0.txt, unchanged.
 
 ## NBT-AAD

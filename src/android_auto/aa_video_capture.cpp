@@ -840,10 +840,14 @@ bool read_car_gps(nbt::AASession& session)
     if (!gpsfresh::fixFresh(fixMs, nowMs))
         return false;
     if ((lat == 0 && lon == 0) || lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000 ||
-        spd < -1 || spd > 400000 || brg < 0 || brg > 360000 || alt < -500000 || alt > 9000000)
+        spd < -1 || spd > 400000 || brg < 0 || brg >= 360000000 || alt < -500000 || alt > 9000000)
         return false;
     if (!gpsfresh::accuracyKnown(accE3))
         accE3 = -1;
+    static long long lastPostedFixMs = 0;
+    if (fixMs == lastPostedFixMs)
+        return true;   // same fix already posted: do not replay it as a new event
+    lastPostedFixMs = fixMs;
     session.postLocation(lat, lon, spd, brg, hasBrg != 0, alt, hasAlt != 0, fixMs, accE3);
     return true;
 }

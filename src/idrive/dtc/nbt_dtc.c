@@ -521,20 +521,40 @@ int main(int argc, char **argv)
     gw.sin_family = AF_INET;
     gw.sin_port = htons(6801);
     if (gw_arg) {
+        struct in_addr verified;
         gw.sin_addr.s_addr = inet_addr(gw_arg);
+        if (verify_zgw_addr(gw.sin_addr.s_addr, &verified) != 0) {
+            say("Gateway error (%s): not a verified HSFZ gateway\n", gw_arg);
+            if (g_out) { fclose(g_out); remove(out_path); rename(tmp_path, out_path); }
+            return 1;
+        }
+        gw.sin_addr = verified;
     } else {
         int have_gw = 0;
         /* A cached address is revalidated as a gateway (identification reply, or a ZGM answer on
-         * 6801) before it is trusted; a bare TCP connect only proves something listens there. */
-        if (gateway_from_path(GATEWAY_FILE, &gw.sin_addr) == 0 ||
-            gateway_from_path(RAM_GW_CACHE, &gw.sin_addr) == 0) {
+         * 6801) before it is trusted; a bare TCP connect only proves something listens there.
+         * A dead persistent entry falls through to the RAM cache, then to discovery. */
+        {
+            const char *cache_paths[2] = { GATEWAY_FILE, RAM_GW_CACHE };
+            int ci;
+            for (ci = 0; ci < 2 && !have_gw; ++ci) {
+                struct in_addr cand, verified;
+                if (gateway_from_path(cache_paths[ci], &cand) == 0 &&
+                    verify_zgw_addr(cand.s_addr, &verified) == 0) {
+                    gw.sin_addr = verified;
+                    have_gw = 1;
+                }
+            }
+        }
+        if (!have_gw && discover_all_ifaces(&gw.sin_addr) == 0) {
             struct in_addr verified;
             if (verify_zgw_addr(gw.sin_addr.s_addr, &verified) == 0) {
                 gw.sin_addr = verified;
+                save_ram_gw(gw.sin_addr);   /* cache only a verified gateway */
                 have_gw = 1;
             }
         }
-        if (!have_gw && (discover_all_ifaces(&gw.sin_addr) == 0 || probe_arp_and_internal(&gw.sin_addr) == 0)) {
+        if (!have_gw && probe_arp_and_internal(&gw.sin_addr) == 0) {
             save_ram_gw(gw.sin_addr);
             have_gw = 1;
         }
