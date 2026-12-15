@@ -37,6 +37,27 @@ int main() {
     Settings c; c.routing = kClusterOnly;
     CHECK(!drawHud(c) && drawCluster(c));
 
+    // surface decision per car layout. 6WA+HUD: both pairs, car gates follow.
+    CHECK(activeSurface(kFollowCar, true, true, false, true) == kActiveBoth);
+    CHECK(activeSurface(kHudOnly, true, true, false, true) == kActiveHud);
+    CHECK(activeSurface(kClusterOnly, true, true, false, true) == kActiveCluster);
+    // 6WB+HUD (both renderers probed, no known car gating): follow keeps the primary surface,
+    // explicit choices reach the other renderer instead of suppressing into nothing.
+    CHECK(activeSurface(kFollowCar, true, true, false, false) == kActiveCluster);
+    CHECK(activeSurface(kFollowCar, true, true, true, false) == kActiveHud);
+    CHECK(activeSurface(kHudOnly, true, true, false, false) == kActiveHud);
+    CHECK(activeSurface(kClusterOnly, true, true, true, false) == kActiveCluster);
+    // single-surface cars: the opposite explicit choice suppresses, never draws on the clean surface.
+    CHECK(activeSurface(kHudOnly, true, false, false, false) == kActiveNone);
+    CHECK(activeSurface(kClusterOnly, false, true, true, false) == kActiveNone);
+    CHECK(activeSurface(kFollowCar, true, false, false, false) == kActiveCluster);
+    CHECK(activeSurface(kFollowCar, false, true, true, false) == kActiveHud);
+    CHECK(activeSurface(kFollowCar, false, false, false, false) == kActiveNone);
+    CHECK(surfaceHasCluster(kActiveBoth) && surfaceHasHud(kActiveBoth));
+    CHECK(surfaceHasCluster(kActiveCluster) && !surfaceHasHud(kActiveCluster));
+    CHECK(!surfaceHasCluster(kActiveHud) && surfaceHasHud(kActiveHud));
+    CHECK(!surfaceHasCluster(kActiveNone) && !surfaceHasHud(kActiveNone));
+
     // per-class alert toggles hide only their class
     Settings t; t.showPolice = false; t.showClosedLane = false;
     CHECK(visibleAlert(t, kAlertPolice) == kAlertNone);
