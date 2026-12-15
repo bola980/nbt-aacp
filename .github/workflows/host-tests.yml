@@ -1,0 +1,38 @@
+# Host tests: the pure-logic headers and the SLI detector, compiled and run on Linux with sanitizers.
+# No QNX SDP, no car libraries, no secrets, so this runs on every push and pull request, unlike
+# build.yml which needs local.7z. It proves logic, not car behaviour.
+name: host-tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Knob host tests
+        working-directory: src/android_auto/knob
+        run: |
+          set -e
+          for t in test_*_host.cpp; do
+            echo "== $t"
+            g++ -std=gnu++0x -O1 -Wall -Wextra -fsanitize=address,undefined -o "/tmp/${t%.cpp}" "$t"
+            ASAN_OPTIONS=detect_leaks=0 "/tmp/${t%.cpp}"
+          done
+
+      - name: SLI detector host test
+        working-directory: src/android_auto/decoder
+        run: |
+          gcc -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_sli test_sli_host.c -lpthread -lm
+          ASAN_OPTIONS=detect_leaks=0 /tmp/test_sli
+
+      - name: Plugin resources build
+        working-directory: src/idrive
+        run: python3 make_aa_entry_resources.py /tmp/aa-res

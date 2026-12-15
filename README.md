@@ -11,6 +11,12 @@ New iDrive Settings & Diagnostic Screens:
 Cluster mode selector: Auto / 6WA / 6WB / HUD F15 / HUD F11 + 30-second HUD Demo directly from iDrive.
 Toggles: Use car GPS, Show lane guidance on HUD, Show Waze/Maps speed limit on HUD.
 Scrollable Fault Codes (Read DTCs) and Scan HUD IDs directly in iDrive.
+HUD & Cluster submenu: display routing (follow the car HUD setting, HUD only, cluster only), arrow style
+(3D perspective or classic 2D), speed-limit sign family (auto, US MPH, EU km/h), and per-class Waze alert
+toggles (police, radar/cameras, construction, closed lanes), applied live without a reboot.
+US MUTCD rectangular MPH signs are detected and rendered alongside EU red-ring signs; alert badges are
+classified by class with distinct vector icons (experimental, colour evidence, synthetic-frame verified).
+Guidance re-asserts itself every 5 s, so a Check Control takeover no longer leaves a stuck arrow.
 
 Licence for fork additions: All original code remains under the upstream valinet/nbt-aacp licence (PolyForm Noncommercial 1.0.0 + GPL-3.0). My own changes and additions in this fork are dual-licensed under the upstream licence and MIT, so upstream maintainers are welcome to merge anything useful.
 
