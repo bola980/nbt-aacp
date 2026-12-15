@@ -20,7 +20,7 @@ index 6436e80..ff48140 100644
  }
  
 +void AASession::postLocation(int32_t lat_e7, int32_t lon_e7, int32_t speed_e3, int32_t bearing_e6, bool has_bearing,
-+                             int32_t alt_e2, bool has_alt) {
++                             int32_t alt_e2, bool has_alt, int64_t fix_time_ms, int32_t accuracy_e3) {
 +    pthread_mutex_lock(&touch_mutex_);
 +    gps_fix_.valid = true;
 +    gps_fix_.lat_e7 = lat_e7;
@@ -29,7 +29,7 @@ index 6436e80..ff48140 100644
 +    gps_fix_.bearing_e6 = bearing_e6;
 +    gps_fix_.has_bearing = has_bearing;
 +    gps_fix_.alt_e2 = alt_e2;
-+    gps_fix_.has_alt = has_alt;
++    gps_fix_.has_alt = has_alt; gps_fix_.fix_time_ms = fix_time_ms; gps_fix_.accuracy_e3 = accuracy_e3;
 +    if (gps_started_) pending_gps_ = true;
 +    const bool wake = pending_gps_;
 +    pthread_mutex_unlock(&touch_mutex_);
@@ -85,12 +85,12 @@ index 6436e80..ff48140 100644
 +        pthread_mutex_lock(&touch_mutex_);
 +        GpsFix fix = gps_fix_;
 +        pthread_mutex_unlock(&touch_mutex_);
-+        if (!fix.valid) return true;
++        if (!fix.valid || fix.fix_time_ms <= 0 || (int64_t)time(NULL) * 1000 - fix.fix_time_ms > 5000) return true; // stale fix: never stamp it fresh
 +        std::vector<uint8_t> loc;
-+        loc.push_back(0x08); putVar(loc, (uint64_t)time(NULL) * 1000000ULL);
++        loc.push_back(0x08); putVar(loc, (uint64_t)fix.fix_time_ms * 1000ULL); // the fix time, not now
 +        loc.push_back(0x10); putVar(loc, (uint64_t)(int64_t)fix.lat_e7);
 +        loc.push_back(0x18); putVar(loc, (uint64_t)(int64_t)fix.lon_e7);
-+        loc.push_back(0x20); putVar(loc, 5000ULL);
++        if (fix.accuracy_e3 >= 0) { loc.push_back(0x20); putVar(loc, (uint64_t)fix.accuracy_e3); } // real accuracy or none
 +        if (fix.has_alt) { loc.push_back(0x28); putVar(loc, (uint64_t)(int64_t)fix.alt_e2); }
 +        if (fix.speed_e3 >= 0) { loc.push_back(0x30); putVar(loc, (uint64_t)(int64_t)fix.speed_e3); }
 +        if (fix.has_bearing) { loc.push_back(0x38); putVar(loc, (uint64_t)(int64_t)fix.bearing_e6); }
@@ -137,7 +137,7 @@ index d6e4550..6125f19 100644
      void postNightMode(bool night);
 +    // Car GPS location (when "Use car GPS" is enabled): sent on ch 1 once the phone starts SENSOR_TYPE_LOCATION (1).
 +    void postLocation(int32_t lat_e7, int32_t lon_e7, int32_t speed_e3, int32_t bearing_e6, bool has_bearing,
-+                      int32_t alt_e2, bool has_alt);
++                      int32_t alt_e2, bool has_alt, int64_t fix_time_ms, int32_t accuracy_e3);
      // Car microphone PCM (16 kHz mono S16LE) for the phone. Thread-safe (capture thread); queued and sent on
      // ch 14 by the session thread while the phone has the mic open, dropped otherwise.
      void postMicData(const uint8_t* pcm, size_t len);
@@ -147,7 +147,7 @@ index d6e4550..6125f19 100644
      bool pending_night_;                           // guarded by touch_mutex_: send a NIGHT_MODE event on next drain
 +    struct GpsFix {
 +        bool valid;
-+        int32_t lat_e7, lon_e7, speed_e3, bearing_e6, alt_e2;
++        int32_t lat_e7, lon_e7, speed_e3, bearing_e6, alt_e2, accuracy_e3; int64_t fix_time_ms;
 +        bool has_bearing, has_alt;
 +    };
 +    GpsFix gps_fix_;                               // guarded by touch_mutex_

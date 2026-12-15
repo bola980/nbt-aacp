@@ -17,6 +17,7 @@
 #include "aa_session.hpp"
 #include "aa_media_out.hpp"
 #include "aa_mic.hpp"
+#include "gps_freshness.hpp"
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -813,9 +814,9 @@ const char* const kCarGpsFile = "/fs/ram3/nbt-aa-gps";
 bool read_car_gps(nbt::AASession& session)
 {
     struct stat st;
-    if (access(kCarGpsFlag, F_OK) != 0 || stat(kCarGpsFile, &st) != 0 || st.st_mtime > time(0) || time(0) - st.st_mtime > 5)
+    if (access(kCarGpsFlag, F_OK) != 0 || stat(kCarGpsFile, &st) != 0)
         return false;
-    char b[128];
+    char b[192];
     const int fd = open(kCarGpsFile, O_RDONLY);
     if (fd < 0)
         return false;
@@ -824,13 +825,26 @@ bool read_car_gps(nbt::AASession& session)
     if (n <= 0)
         return false;
     b[n] = 0;
-    int lat = 0, lon = 0, spd = -1, brg = 0, hasBrg = 0, alt = 0, hasAlt = 0;
-    if (sscanf(b, "%d %d %d %d %d %d %d", &lat, &lon, &spd, &brg, &hasBrg, &alt, &hasAlt) < 2)
+    int lat = 0, lon = 0, spd = -1, brg = 0, hasBrg = 0, alt = 0, hasAlt = 0, accE3 = -1;
+    long long fixMs = 0;
+    const int fields = sscanf(b, "%d %d %d %d %d %d %d %lld %d",
+                              &lat, &lon, &spd, &brg, &hasBrg, &alt, &hasAlt, &fixMs, &accE3);
+    if (fields < 2)
+        return false;
+    if (fields < 8)
+        fixMs = (long long)st.st_mtime * 1000;   // old-format file: mtime is the only fix time there is
+    // Freshness by the fix timestamp, not file mtime alone: a rewritten file cannot revive an old fix.
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    const long long nowMs = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    if (!gpsfresh::fixFresh(fixMs, nowMs))
         return false;
     if ((lat == 0 && lon == 0) || lat < -900000000 || lat > 900000000 || lon < -1800000000 || lon > 1800000000 ||
         spd < -1 || spd > 400000 || brg < 0 || brg > 360000 || alt < -500000 || alt > 9000000)
         return false;
-    session.postLocation(lat, lon, spd, brg, hasBrg != 0, alt, hasAlt != 0);
+    if (!gpsfresh::accuracyKnown(accE3))
+        accE3 = -1;
+    session.postLocation(lat, lon, spd, brg, hasBrg != 0, alt, hasAlt != 0, fixMs, accE3);
     return true;
 }
 
