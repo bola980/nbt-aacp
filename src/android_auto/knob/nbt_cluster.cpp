@@ -81,6 +81,7 @@ unsigned g_hudW = 126, g_hudH = 77;
 // suppressing guidance into nothing, and cluster-only in a HUD layout renders on the 6WB. g_primaryHud is
 // the layout's own surface, which follow-car routing keeps. 6WA sets haveCluster and haveHud=g_6waHud.
 bool g_haveCluster = false, g_haveHud = false, g_primaryHud = false;
+bool g_clampHud = true;   // clamp HUD polygons to the probed field; bounds diagnostics turn this off
 double g_sc = 1, g_ox = 0, g_oy = 0;
 bool g_filled = false;
 volatile int g_sizeInst = -1, g_sizeAnswer = 0;      // 1 = size, 2 = error
@@ -139,7 +140,7 @@ nbt::most::Client g_most;
 
 // ---- own commands vs. the iDrive navigation's ----------------------------------------------------------------------
 struct Pending { uint16_t fkt; uint8_t inst0, inst1; long long t; bool used; };
-Pending g_pend[128];
+Pending g_pend[1024];
 unsigned g_pendNext = 0;
 pthread_mutex_t g_mx = PTHREAD_MUTEX_INITIALIZER;
 volatile long long g_bmwUntil = 0;
@@ -153,7 +154,7 @@ void send(uint16_t fkt, const std::vector<uint8_t>& data, uint32_t tx = 4) {
     m.dst = kKombi; m.src = 0; m.fblock = kFb; m.inst = 0; m.fkt = fkt; m.opType = 6; m.hdrTag = 0xFFFFu;
     m.data = data;
     pthread_mutex_lock(&g_mx);
-    Pending& p = g_pend[g_pendNext++ % 128];
+    Pending& p = g_pend[g_pendNext++ % 1024];
     p.fkt = fkt; p.inst0 = data.size() > 0 ? data[0] : 0; p.inst1 = data.size() > 1 ? data[1] : 0; p.t = nowMs(); p.used = false;
     pthread_mutex_unlock(&g_mx);
     g_most.send(m);
@@ -204,7 +205,7 @@ void onMsg(const nbt::most::View& m, nbt::most::MsgClass cls, void*) {
     const long long t = nowMs();
     bool ours = false;
     pthread_mutex_lock(&g_mx);
-    for (unsigned i = 0; i < 128 && !ours; ++i) {
+    for (unsigned i = 0; i < 1024 && !ours; ++i) {
         Pending& p = g_pend[i];
         if (!p.used && p.fkt == m.fkt && t - p.t < 8000 && (m.len < 2 || (m.data[0] == p.inst0 && m.data[1] == p.inst1))) {
             p.used = true; ours = true;
@@ -323,8 +324,14 @@ void polyline(const std::vector<Pt>& p, int type) {
             put16(b, (int)floor((p[i].y - k6waCy) * g_hudScale + g_hudCy + 0.5));
             continue;
         }
-        if (g_sc == 1 && g_ox == 0 && g_oy == 0) { put16(b, p[i].x); put16(b, p[i].y); continue; }
-        put16(b, (int)floor(g_ox + p[i].x * g_sc + 0.5)); put16(b, (int)floor(g_oy + p[i].y * g_sc + 0.5));
+        int px, py;
+        if (g_sc == 1 && g_ox == 0 && g_oy == 0) { px = p[i].x; py = p[i].y; }
+        else { px = (int)floor(g_ox + p[i].x * g_sc + 0.5); py = (int)floor(g_oy + p[i].y * g_sc + 0.5); }
+        if (g_clampHud && g_mode == kModeHud) {
+            if (px < 0) px = 0; else if (px >= (int)g_hudW) px = (int)g_hudW - 1;
+            if (py < 0) py = 0; else if (py >= (int)g_hudH) py = (int)g_hudH - 1;
+        }
+        put16(b, px); put16(b, py);
     }
     send(0x21D, b);
 }
@@ -2226,6 +2233,7 @@ void demoRgbHud(long seconds) {
 }
 // Draw a pixel coordinate ruler & nested boxes on 0x04/0x05 so we can see exact F11 HUD clipping edges on the windscreen
 void demoBoundsHud(long seconds) {
+    g_clampHud = false;   // this diagnostic draws past the field on purpose
     setupHudLayout("hud-f15", false);
     printf("[bounds-hud] drawing coordinate grid on 0x04 (X: 0..240, Y: 0..200) for %ld s...\n", seconds);
     printf("  Amber box = 144x120 (current), White box = 180x150, Red box = 220x180\n");
@@ -2303,6 +2311,7 @@ void demoBoundsHud(long seconds) {
 // Probe secondary 82/00 vector slots (0x06..0x14) while keeping 0x0C/0x10/0x0D/0x04 visible,
 // to see if any other HUD container renders inside the empty area directly below "300m".
 void demoScanSlotsHud() {
+    g_clampHud = false;   // this diagnostic probes slots past the field on purpose
     setupHudLayout("hud-f15", false);
     printf("[slot-scan] probing 82/00 vector slots 0x06..0x14 (2.5 s each)...\n");
 
@@ -2410,6 +2419,11 @@ int main(int argc, char** argv) {
             bmpVariant = atoi(argv[++i]); bmpInst = (unsigned)strtoul(argv[++i], 0, 16); bmpRoad = argv[++i];
         }
         else { fprintf(stderr, "usage: %s [--seconds N] [--layout auto|6wa|6wb|hud-f15|hud-f11] [--swap-text] [--demo] [--scan] | --bmp VARIANT INST ROAD\n", argv[0]); return 2; }
+    }
+    if ((doBench || doBench2 || doMapDemo || doProbeF11 || doDemoRgb || doBounds || doScanSlots ||
+         frames || bmpVariant >= 0) && !getenv("NBT_CLUSTER_DIAG")) {
+        fprintf(stderr, "diagnostic modes need NBT_CLUSTER_DIAG=1\n");
+        return 2;
     }
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, onSignal); signal(SIGINT, onSignal); signal(SIGPIPE, SIG_IGN);
@@ -2838,7 +2852,7 @@ int main(int argc, char** argv) {
             } else printf("[cluster] handing the cluster to the iDrive navigation\n");
             shown = false;
         }
-        usleep(100000);
+        usleep(want || shown ? 100000 : 250000);   // idle: settings still apply within a quarter second
     }
     if (everShown && !(nowMs() < g_bmwUntil)) {
         if (g_mode == kMode6wa) {

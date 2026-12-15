@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hud_settings.hpp - HUD & Cluster settings shared by the iDrive plugin (writer) and nbt_cluster (reader).
 //
 // The plugin persists choices as files in the package directory, absent file = default, exactly like every

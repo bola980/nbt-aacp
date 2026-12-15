@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test for hud_settings.hpp: parsing, routing, alert toggles, sign choice.
 // Build: g++ -std=gnu++0x -O1 -Wall -Wextra -o /tmp/test_hud_settings test_hud_settings_host.cpp
 #include "hud_settings.hpp"

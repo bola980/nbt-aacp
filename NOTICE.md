@@ -8,6 +8,11 @@ NBT Android Auto is licensed under the PolyForm Noncommercial License 1.0.0 (see
 
 Required Notice: Copyright (c) 2026 the NBT Android Auto contributors
 
+Fork additions under the same license, each carrying its own SPDX header:
+`src/android_auto/knob/hud_settings.hpp`, `src/android_auto/decoder/nbt_sli.h`,
+`src/android_auto/gps_freshness.hpp`, `src/idrive/cluster_lifecycle.hpp`,
+`src/idrive/dtc/nbt_dtc.c`, `src/idrive/dtc/hsfz_ident.h`, and their host tests.
+
 ## NBT-AAD
 
 Parts of this project are taken from or based on NBT-AAD by nanaisu,
