@@ -5,7 +5,8 @@
  * - In hardware decode mode (--hw, VDPAU), tracks SPS/PPS and decodes reference frames in a background FFmpeg
  *   context with loop-filter disabled, analyzing ~1 frame/sec.
  * - In software decode mode (--sw), copies the top YUV420 planes directly at ~1.1 s intervals.
- * Detects European red-ring + white-disc speed limit signs (5..130 km/h) and Waze camera/police/hazard alert badges,
+ * Detects European red-ring + white-disc speed limit signs (5..130 km/h), US MUTCD rectangular MPH signs,
+ * and Waze alert badges classified by class (police/radar/construction/closed lane, experimental),
  * writing /fs/ram3/nbt-aa-speedlimit atomically for nbt_cluster.
  */
 #ifndef NBT_SLI_H
@@ -112,10 +113,11 @@ static int sli_sample_y(const uint8_t* yp, int ystride, int qx, int qy)
 {
     const int ix = qx >> 4, iy = qy >> 4;
     const int fx = qx & 15, fy = qy & 15;
+    const int jx = ix + 1 < ystride ? ix + 1 : ix;   // clamp: digit boxes may touch the frame edge
     const int p00 = yp[iy * ystride + ix];
-    const int p10 = yp[iy * ystride + ix + 1];
+    const int p10 = yp[iy * ystride + jx];
     const int p01 = yp[(iy + 1) * ystride + ix];
-    const int p11 = yp[(iy + 1) * ystride + ix + 1];
+    const int p11 = yp[(iy + 1) * ystride + jx];
     const int top = p00 * (16 - fx) + p10 * fx;
     const int bot = p01 * (16 - fx) + p11 * fx;
     return (top * (16 - fy) + bot * fy + 128) >> 8;
@@ -167,7 +169,7 @@ static int sli_zone_mean(const uint8_t g[96], int r0, int r1, int c0, int c1)
 
 /* Classify a tight digit box (x0..x1, y0..y1) into '0'..'9', returning confidence score (0 = rejected) */
 static int sli_classify_digit(const uint8_t* yp, int ystride, int w, int h, int x0, int y0, int x1, int y1,
-                              int x_aspect_q8, int pos, int nchars, int prev_digit, int* out_digit)
+                              int x_aspect_q8, int pos, int nchars, int prev_digit, int* out_digit, int us_mode)
 {
     const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
     if (bw < 1 || bh < 5 || x0 < 0 || y0 < 0 || x1 + 1 >= w || y1 + 1 >= h)
@@ -205,10 +207,10 @@ static int sli_classify_digit(const uint8_t* yp, int ystride, int w, int h, int 
         if (nchars == 3 && pos == 2 && d != 0)
             continue;
         if (nchars == 2 && pos == 1) {
-            if (prev_digit >= 5) {
-                if (d != 0) continue;   /* 50, 60, 70, 80, 90 always end in 0 */
+            if (!us_mode && prev_digit >= 5) {
+                if (d != 0) continue;   /* EU 50, 60, 70, 80, 90 always end in 0; US 55/65/75 end in 5 */
             } else {
-                if (d != 0 && d != 5) continue;   /* 10..45 end in 0 or 5 */
+                if (d != 0 && d != 5) continue;   /* 10..45 and US limits end in 0 or 5 */
             }
         }
         if (d == 1 && vis_aspect_q8 > 168)
@@ -460,7 +462,7 @@ static int sli_read_circle(const uint8_t* yp, int ystride, const uint8_t* up, co
     for (int i = 0; i < nbox; ++i) {
         int d = 0;
         const int sc = sli_classify_digit(yp, ystride, w, h, bx0[i], by0[i], bx1[i], by1[i],
-                                          x_aspect_q8, i, nbox, prev_d, &d);
+                                          x_aspect_q8, i, nbox, prev_d, &d, 0);
         if (sc <= 0)
             return 0;
         value = value * 10 + d;
@@ -494,8 +496,187 @@ static int sli_detect_alert(const uint8_t* yp, int ystride, const uint8_t* up, c
     return (amber >= 48 && amber <= 240) ? 1 : 0;
 }
 
-static int sli_analyze_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
-                           int w, int h, int* out_alert)
+/* Alert classes written to the state file (alert=N), shared with hud_settings.hpp in nbt_cluster. */
+enum { SLI_ALERT_NONE = 0, SLI_ALERT_POLICE = 1, SLI_ALERT_RADAR = 2,
+       SLI_ALERT_CONSTRUCTION = 3, SLI_ALERT_CLOSED_LANE = 4 };
+
+static int sli_is_valid_mph(int v)
+{
+    static const int kValid[] = { 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85 };
+    for (size_t i = 0; i < sizeof(kValid) / sizeof(kValid[0]); ++i)
+        if (kValid[i] == v)
+            return 1;
+    return 0;
+}
+
+/* Classify the Waze alert badge by its dominant colour in the top-left banner area.
+ * Experimental: Waze icon artwork varies by version, theme and DPI, and this is colour evidence only,
+ * verified on synthetic frames (host test), not measured on real Waze captures yet.
+ *   blue badge -> police, amber badge -> radar/camera (the original detection),
+ *   red disc with a white bar -> closed lane, orange with dark stripes -> construction. */
+static int sli_classify_alert(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                              int w, int h, int sign_cx, int sign_cy, int sign_ry)
+{
+    const int max_x = (w * 42) / 100, max_y = h < 165 ? h - 8 : 165;
+    int amber = 0, blue = 0, red = 0, dark = 0;
+    for (int y = 18; y < max_y; y += 3) {
+        for (int x = 18; x < max_x; x += 3) {
+            if (sign_ry > 0 && abs(x - sign_cx) <= sign_ry + 10 && abs(y - sign_cy) <= sign_ry + 10)
+                continue;
+            const int yv = yp[y * ystride + x];
+            const int uv = up[(y >> 1) * uvstride + (x >> 1)];
+            const int vv = vp[(y >> 1) * uvstride + (x >> 1)];
+            if (yv >= 120 && yv <= 220 && vv >= 158 && uv <= 92 && (vv - uv) >= 72)
+                ++amber;
+            else if (uv >= 160 && vv <= 110 && (uv - vv) >= 55 && yv >= 40 && yv <= 200)
+                ++blue;
+            else if (sli_is_red(yv, uv, vv) && yv <= 170)
+                ++red;
+            else if (yv < 60)
+                ++dark;
+        }
+    }
+    if (blue >= 40 && blue > amber)
+        return SLI_ALERT_POLICE;
+    if (red >= 40 && red > amber)
+        return SLI_ALERT_CLOSED_LANE;
+    if (amber >= 48 && amber <= 700)
+        return dark >= 60 ? SLI_ALERT_CONSTRUCTION : SLI_ALERT_RADAR;
+    return SLI_ALERT_NONE;
+}
+
+/* Read a US MUTCD rectangular speed-limit sign inside a candidate box: white interior, dark border,
+ * ink band at the top ("SPEED LIMIT"), large digits below. Returns MPH or 0. */
+static int sli_read_us_rect(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                            int w, int h, int x0, int y0, int x1, int y1, int x_aspect_q8, int* out_conf)
+{
+    const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if (bw < 24 || bh < 30 || bw > 130 || bh > 150 || x0 < 2 || y0 < 2 || x1 >= w - 2 || y1 >= h - 2)
+        return 0;
+    const int aspect = (bw * x_aspect_q8) / bh;   // MUTCD plaque is taller than wide
+    if (aspect < 150 || aspect > 300)
+        return 0;
+    /* interior must be mostly white, border mostly dark */
+    int white = 0, total = 0, border_dark = 0, border_total = 0, top_ink = 0;
+    for (int y = y0; y <= y1; y += 2) {
+        for (int x = x0; x <= x1; x += 2) {
+            const int yv = yp[y * ystride + x];
+            const int uv = up[(y >> 1) * uvstride + (x >> 1)];
+            const int vv = vp[(y >> 1) * uvstride + (x >> 1)];
+            const int edge = (x - x0 < 3 || x1 - x < 3 || y - y0 < 3 || y1 - y < 3);
+            if (edge) {
+                ++border_total;
+                if (yv < 90) ++border_dark;
+            } else {
+                ++total;
+                if (sli_is_white(yv, uv, vv)) ++white;
+                else if (yv < 90 && y < y0 + (bh * 38) / 100) ++top_ink;
+            }
+        }
+    }
+    if (total < 100 || white * 100 < total * 62 || border_total == 0 || border_dark * 100 < border_total * 45)
+        return 0;
+    if (top_ink < 8)
+        return 0;   /* no SPEED LIMIT band: a white card, not a sign */
+    /* digit band: lower half, segment columns like the EU reader */
+    const int dy0 = y0 + (bh * 42) / 100, dy1 = y1 - 3;
+    const int ix0 = x0 + 3, ix1 = x1 - 3;
+    const int span_w = ix1 - ix0 + 1, band_h = dy1 - dy0 + 1;
+    if (span_w > 128 || band_h < 10 || band_h > 90)
+        return 0;
+    int col_hits[130];
+    memset(col_hits, 0, sizeof(col_hits));
+    for (int y = dy0; y <= dy1; ++y)
+        for (int x = ix0; x <= ix1; ++x)
+            if (yp[y * ystride + x] < 100)
+                ++col_hits[x - ix0];
+    int bx0[6], bx1[6], by0[6], by1[6], nbox = 0, in_box = 0;
+    for (int i = 0; i <= span_w; ++i) {
+        const int hit = i < span_w && col_hits[i] > 1;
+        if (hit && !in_box) {
+            if (nbox < 6) bx0[nbox] = ix0 + i;
+            in_box = 1;
+        } else if (!hit && in_box) {
+            in_box = 0;
+            if (nbox >= 6) break;
+            bx1[nbox] = ix0 + i - 1;
+            int t0 = dy1, t1 = dy0;
+            for (int y = dy0; y <= dy1; ++y)
+                for (int xx = bx0[nbox]; xx <= bx1[nbox]; ++xx)
+                    if (yp[y * ystride + xx] < 100) {
+                        if (y < t0) t0 = y;
+                        if (y > t1) t1 = y;
+                    }
+            if (t1 >= t0 && t1 - t0 + 1 >= (band_h * 45) / 100) {
+                by0[nbox] = t0; by1[nbox] = t1; ++nbox;
+            }
+        }
+    }
+    if (nbox != 2 && nbox != 3)
+        return 0;
+    int value = 0, score_sum = 0, prev_d = 0;
+    for (int i = 0; i < nbox; ++i) {
+        int d = 0;
+        const int sc = sli_classify_digit(yp, ystride, w, h, bx0[i], by0[i], bx1[i], by1[i],
+                                          x_aspect_q8, i, nbox, prev_d, &d, 1);
+        if (sc <= 0)
+            return 0;
+        value = value * 10 + d;
+        prev_d = d;
+        score_sum += sc;
+    }
+    if (!sli_is_valid_mph(value))
+        return 0;
+    *out_conf = score_sum / nbox;
+    return value;
+}
+
+/* Scan for a US rectangular sign: dark border runs enclosing white. Coarse grid, candidate boxes are
+ * verified by sli_read_us_rect, so false candidates cost time, not false signs. */
+static int sli_find_us_sign(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                            int w, int h, int x_aspect_q8)
+{
+    int best = 0, best_conf = 0;
+    for (int y = 16; y < h - 40; y += 4) {
+        for (int x = 12; x < w - 30; x += 4) {
+            if (yp[y * ystride + x] >= 70)
+                continue;   /* top-left corner of the border is near-black, map backgrounds are not */
+            if (x >= 4 && yp[y * ystride + x - 4] < 70)
+                continue;   /* not the left edge */
+            /* right edge: dark run along the top border, then white below it */
+            int xr = x;
+            while (xr + 1 < w - 4 && xr - x < 130 && yp[y * ystride + xr + 1] < 80)
+                ++xr;
+            const int bw = xr - x + 1;
+            if (bw < 24 || bw > 130)
+                continue;
+            if (y + 6 >= h || !sli_is_white(yp[(y + 6) * ystride + x + bw / 2],
+                                            up[((y + 6) >> 1) * uvstride + ((x + bw / 2) >> 1)],
+                                            vp[((y + 6) >> 1) * uvstride + ((x + bw / 2) >> 1)]))
+                continue;
+            /* bottom edge: dark run under the white interior */
+            int yb = -1;
+            for (int yy = y + 28; yy < h - 2 && yy - y <= 150; ++yy) {
+                int dark = 0;
+                for (int xx = x + 4; xx < xr - 2; xx += 3)
+                    if (yp[yy * ystride + xx] < 90) ++dark;
+                if (dark >= (bw - 8) / 3) { yb = yy; break; }   /* near-full-width dark row: the bottom border, not a digit row */
+            }
+            if (yb < 0)
+                continue;
+            int conf = 0;
+            const int v = sli_read_us_rect(yp, ystride, up, vp, uvstride, w, h, x, y, xr, yb, x_aspect_q8, &conf);
+            if (v > 0 && conf > best_conf) {
+                best = v;
+                best_conf = conf;
+            }
+        }
+    }
+    return best;
+}
+
+static int sli_analyze_eu(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                          int w, int h, int* out_alert, int* out_sign_cx, int* out_sign_cy, int* out_sign_ry)
 {
     *out_alert = 0;
     if (w < 400 || h < 240)
@@ -592,17 +773,55 @@ static int sli_analyze_yuv(const uint8_t* yp, int ystride, const uint8_t* up, co
         }
     }
     *out_alert = sli_detect_alert(yp, ystride, up, vp, uvstride, w, act_h, best_cx, best_cy, best_ry);
+    if (out_sign_cx) *out_sign_cx = best_cx;
+    if (out_sign_cy) *out_sign_cy = best_cy;
+    if (out_sign_ry) *out_sign_ry = best_ry;
     return best_speed;
 }
 
-static void sli_write_state(int limit, int alert)
+/* Full analysis: EU red-ring sign first, US rectangular sign when no EU sign reads, alert classified
+ * by class. out_us_rect reports which family the limit came from (unit=mph in the state file). */
+static int sli_analyze_yuv2(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                            int w, int h, int* out_alert, int* out_us_rect)
+{
+    int cx = 0, cy = 0, ry = 0, alert = 0;
+    *out_us_rect = 0;
+    int speed = sli_analyze_eu(yp, ystride, up, vp, uvstride, w, h, &alert, &cx, &cy, &ry);
+    if (speed <= 0 && w >= 400 && h >= 240) {
+        const int act_h = h > 480 ? 480 : h;
+        const int x_aspect_q8 = (w >= 760 && w <= 840 && act_h >= 440) ? 410 : 256;
+        speed = sli_find_us_sign(yp, ystride, up, vp, uvstride, w, act_h, x_aspect_q8);
+        if (speed > 0)
+            *out_us_rect = 1;
+    }
+    if (w >= 400 && h >= 240) {
+        const int act_h = h > 480 ? 480 : h;
+        const int cls = sli_classify_alert(yp, ystride, up, vp, uvstride, w, act_h, cx, cy, ry);
+        if (cls != SLI_ALERT_NONE)
+            alert = cls;
+        else if (alert > 0)
+            alert = SLI_ALERT_RADAR;   /* original amber detection, unclassified */
+    }
+    *out_alert = alert;
+    return speed;
+}
+
+static int sli_analyze_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp, int uvstride,
+                           int w, int h, int* out_alert)
+{
+    int us = 0;
+    return sli_analyze_yuv2(yp, ystride, up, vp, uvstride, w, h, out_alert, &us);
+}
+
+static void sli_write_state(int limit, int alert, int us_rect)
 {
     if (limit <= 0 && alert <= 0) {
         unlink(SLI_OUT_FILE);
         return;
     }
     char buf[96];
-    const int n = snprintf(buf, sizeof(buf), "limit=%d\nalert=%d\n", limit, alert);
+    const int n = snprintf(buf, sizeof(buf), "limit=%d\nalert=%d\nunit=%s\n",
+                           limit, alert, us_rect ? "mph" : "kmh");
     if (n <= 0)
         return;
     const int fd = open(SLI_TMP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -635,7 +854,7 @@ static void* sli_worker(void* arg)
     if (!local_pkt)
         return 0;
 
-    int cur_limit = 0, cur_alert = 0, cand_limit = 0, cand_hits = 0;
+    int cur_limit = 0, cur_alert = 0, cur_us = 0, cand_limit = 0, cand_hits = 0;
     int logged_limit = -1, logged_alert = -1;
     long long last_seen_ms = 0, last_analyze_ms = 0;
 
@@ -682,14 +901,14 @@ static void* sli_worker(void* arg)
                 av_frame_free(&frame);
                 frame = 0;
             }
-            cur_limit = cur_alert = cand_limit = cand_hits = 0;
+            cur_limit = cur_alert = cur_us = cand_limit = cand_hits = 0;
             if (!job)
                 continue;
         }
 
         if (access(SLI_OFF_FLAG, F_OK) == 0) {
             if (cur_limit || cur_alert) {
-                cur_limit = cur_alert = cand_limit = cand_hits = 0;
+                cur_limit = cur_alert = cur_us = cand_limit = cand_hits = 0;
                 unlink(SLI_OUT_FILE);
             }
             if (job == 2) {
@@ -700,7 +919,7 @@ static void* sli_worker(void* arg)
             continue;
         }
 
-        int analyzed = 0, det_speed = 0, det_alert = 0;
+        int analyzed = 0, det_speed = 0, det_alert = 0, det_us = 0;
         if (job == 1) {
             if (!dec) {
                 AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
@@ -733,13 +952,13 @@ static void* sli_worker(void* arg)
             if (got && now_chk - last_analyze_ms >= 350 &&
                 (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P)) {
                 last_analyze_ms = now_chk;
-                det_speed = sli_analyze_yuv(frame->data[0], frame->linesize[0],
-                                            frame->data[1], frame->data[2], frame->linesize[1],
-                                            frame->width, shown_rows(frame->height), &det_alert);
+                det_speed = sli_analyze_yuv2(frame->data[0], frame->linesize[0],
+                                             frame->data[1], frame->data[2], frame->linesize[1],
+                                             frame->width, shown_rows(frame->height), &det_alert, &det_us);
                 analyzed = 1;
             }
         } else if (job == 2) {
-            det_speed = sli_analyze_yuv(g_sli.y_buf, yw, g_sli.u_buf, g_sli.v_buf, yw / 2, yw, yh, &det_alert);
+            det_speed = sli_analyze_yuv2(g_sli.y_buf, yw, g_sli.u_buf, g_sli.v_buf, yw / 2, yw, yh, &det_alert, &det_us);
             analyzed = 1;
             pthread_mutex_lock(&g_sli.lock);
             g_sli.job_type = 0;
@@ -749,6 +968,8 @@ static void* sli_worker(void* arg)
             continue;
 
         const long long now = now_ms();
+        if (det_speed > 0)
+            cur_us = det_us;
         if (det_speed > 0) {
             if (det_speed == cur_limit) {
                 last_seen_ms = now;
@@ -773,12 +994,12 @@ static void* sli_worker(void* arg)
         cur_alert = det_alert;
 
         if (cur_limit > 0 || cur_alert > 0)
-            sli_write_state(cur_limit, cur_alert);
+            sli_write_state(cur_limit, cur_alert, cur_us);
         else
             unlink(SLI_OUT_FILE);
 
         if (cur_limit != logged_limit || cur_alert != logged_alert) {
-            say("sli: speed=%d km/h alert=%d", cur_limit, cur_alert);
+            say("sli: speed=%d %s alert=%d", cur_limit, cur_us ? "mph" : "km/h", cur_alert);
             logged_limit = cur_limit;
             logged_alert = cur_alert;
         }
