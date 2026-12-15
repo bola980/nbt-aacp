@@ -8,6 +8,25 @@ NBT Android Auto is licensed under the PolyForm Noncommercial License 1.0.0 (see
 
 Required Notice: Copyright (c) 2026 the NBT Android Auto contributors
 
+Attribution for the HUD and cluster work in this fork:
+
+- Valentin Radu (valinet) is the original author of nbt-aacp, including the
+  installer safety architecture (A/B slots, crash-guard rollback, USB
+  kill-switch) that this fork preserves untouched.
+- Rainer Tok (Metsavend) pioneered the F15/F16 full-colour HUD renderer
+  (`hud_rgb_renderer.hpp`), the `nbt_sli.h` speed limit detector, and the
+  read-only DTC reader; his work is also upstream pull request valinet/nbt-aacp#73.
+- BolaRamy (bola980) contributed the HUD & Cluster settings submenu, display
+  routing, 3D/Classic arrows, US MPH signs and alert icons, audit guards, and
+  host tests in this fork.
+
+Fork additions under the same PolyForm Noncommercial 1.0.0 license, each
+carrying its own SPDX header: `src/android_auto/knob/hud_settings.hpp`,
+`src/android_auto/knob/hud_rgb_renderer.hpp`,
+`src/android_auto/decoder/nbt_sli.h`, `src/idrive/dtc/nbt_dtc.c`, and their
+host tests. GPL-3.0-only parts remain listed under GPLv3 parts below, with
+their license text in LICENSE-GPL-3.0.txt, unchanged.
+
 ## NBT-AAD
 
 Parts of this project are taken from or based on NBT-AAD by nanaisu,

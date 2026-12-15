@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for nbt_sli.h: synthetic YUV420 frames, no car, no decoder.
  * Build: gcc -O1 -Wall -Wextra -fsanitize=address,undefined -o /tmp/test_sli test_sli_host.c -lpthread -lm
  * The detector is included unmodified; this file provides the same inert surface nbt_decoder.c

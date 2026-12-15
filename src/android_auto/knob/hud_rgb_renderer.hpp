@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* hud_rgb_renderer.hpp - Car-verified 16-colour BMW F11/F15 HUD Vector Theme & Config (0x04/0x05).
  *
  * Car-verified F11 full-colour HUD hardware palette (0x00..0x0F on 0x04/0x05, photo 2026-12-14):

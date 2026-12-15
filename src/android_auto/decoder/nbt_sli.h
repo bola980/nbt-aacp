@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* nbt_sli.h: Zero-lag background Waze / Google Maps Speed Limit & Alert detector for BMW HUD / cluster.
  *
  * Runs in a detached lower-priority (~1 Hz) background thread so the main H.264 decode, libnmsdk display,

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* nbt_dtc - read the fault memory (DTCs) of the car's control units from the head unit itself. READ ONLY.
  * Sends only UDS 19 02 FF (ReadDTCInformation, reportDTCByStatusMask) to each unit through the gateway's HSFZ port 6801,
  * the same channel as the laptop script scripts/read_dtc.py. Never clears codes, never changes a diagnostic session,
