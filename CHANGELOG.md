@@ -6,6 +6,12 @@ Settings > About shows it for each slot.
 
 ## Unreleased (fork valinet/nbt-android-auto)
 
+- **Rotary-Only Input (No Touch)** (Advanced, experimental branch only, off by default, car-unvalidated): the
+  Android Auto descriptor omits the TouchScreen from input channel 7 (`NBT_INPUT_ROTARY_ONLY`, patch
+  `nbt-aad-sdr_builder-rotary-only`), keeping every rotary/hard-key code, so apps stop stranding rotary focus on
+  touch-only targets such as Spotify search on non-touch NBT screens. A flip reconnects a running session so the
+  phone re-reads the descriptor. Host-tested (`src/android_auto/test_sdr_input_config_host.cpp`); not driven yet.
+
 - **Log:** the iPhone's power update (`ae01`) is logged when it changes, for the sessions where the iPhone leaves USB
   right after authentication (JayJay #157). No change in behaviour.
 - **Coming back to the phone's picture after more than 5 s** (from a menu, the radio, the camera): the picture is there

@@ -188,6 +188,8 @@ unsigned holdText(unsigned text) {
 //       icon in CarPlay / Android Auto presses favourite 8 instead of MENU), [x] Restore audio source when disconnected
 //       (no restore-source-off), [ ] Hide CarPlay / Android Auto picture (debug) (decoder.debuginteraction:
 //       nbt_decoder keeps the picture hidden, so iDrive's behaviour on our pages can be watched; 2026-11-28),
+//       [ ] Rotary-Only Input (No Touch) (rotary-only-on, experimental: the AA descriptor omits the
+//       TouchScreen so rotary focus reaches touch-only targets; a flip reconnects a running session),
 //       Android Auto DPI: 100 .. 200 (a gauge, see kDpi; interface-dpi; boot.sh's DPI = no file; a change reconnects a
 //       running Android Auto session), Reset -> page 44: Yes / No (removes every flag and selection file, then both go
 //       back to page 42), Reboot (pages 33 / 34)
@@ -267,14 +269,16 @@ enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFl
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBackOff, kFlagPromptsMute, kFlagCarGps, kFlagHudLanesOff, kFlagHudSpeedOff, kFlagHudStreetOff,
-            kFlagHudPoliceOff, kFlagHudRadarOff, kFlagHudConstructionOff, kFlagHudClosedOff, kFlags };
+            kFlagHudPoliceOff, kFlagHudRadarOff, kFlagHudConstructionOff, kFlagHudClosedOff,
+            kFlagRotaryOnly, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
                                      "tel-to-carplay","favourites-first","nav-to-phone","bmw-to-fav8","resume-off",
                                      "voice-off","media-to-phone","session-logs","resume-back-off",
                                      "prompts-mute","car-gps-on","hud-lanes-off","hud-speed-off","hud-street-off",
-                                     "hud-alert-police-off","hud-alert-radar-off","hud-alert-construction-off","hud-alert-closed-off"};
+                                     "hud-alert-police-off","hud-alert-radar-off","hud-alert-construction-off","hud-alert-closed-off",
+                                     "rotary-only-on"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -313,7 +317,8 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {2013,2014,kFlagHudLanesOff,false},{2016,2017,kFlagHudSpeedOff,false},
                     {2038,2039,kFlagHudPoliceOff,false},{2040,2041,kFlagHudRadarOff,false},
                     {2042,2043,kFlagHudConstructionOff,false},{2044,2045,kFlagHudClosedOff,false},
-                    {2046,2047,kFlagHudStreetOff,false}};   // street toggle = top-line master off (hud-street-off forces Off in readHudTopMode); the 2023 selector governs content and clears it when cycled
+                    {2046,2047,kFlagHudStreetOff,false},   // street toggle = top-line master off (hud-street-off forces Off in readHudTopMode); the 2023 selector governs content and clears it when cycled
+                    {2060,2061,kFlagRotaryOnly,true}};   // rotary-only AA input (experimental): Advanced beside Android Auto DPI; a flip reconnects the session
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // The selection pages (user 2026-12-06): a row in Advanced, its text by the choice ("Driver side: Automatic"), opens a
 // page of radiobuttons (iDrive's one-of-many look: a checkmark, no box; the checkbox class underneath, so the plugin
@@ -1339,6 +1344,7 @@ public:
             if(flagSet(b.flag)){unlink("/fs/ram3/nbt-aa-panel-page2");unlink("/fs/ram3/nbt-aa-panel-off");}
             else touch("/fs/ram3/nbt-aa-panel-off");
         }
+        if(b.flag==kFlagRotaryOnly)e->reconnectForRotary(flagSet(b.flag));
         plog("checkbox, action",(int)b.action);
         plog("  ticked now",flagSet(b.flag)==b.tickedWhenSet?1:0);
         e->showModels(false);
@@ -1418,6 +1424,15 @@ public:
             plog("Android Auto DPI changed during an Android Auto session: reconnect requested",dpi);
         }else plog("Android Auto DPI changed: for the next Android Auto session",dpi);
     }
+    // "Rotary-Only Input (No Touch)" flipped (or Reset cleared it): the phone reads the input
+    // descriptor only when it connects, so a running Android Auto session reconnects, as for DPI.
+    void reconnectForRotary(bool on) {
+        readStatus(&running);
+        if(running&&g_phoneKind==1){
+            touch(kReconnectFile);
+            plog("Rotary-Only Input changed during an Android Auto session: reconnect requested",on?1:0);
+        }else plog("Rotary-Only Input changed: for the next Android Auto session",on?1:0);
+    }
     // "Listen to audio": nbt_knob switches the source and starts the music
     static bool listenAction(void* self,const bmw::Parcel&) {
         Entry* e=static_cast<Entry*>(self);
@@ -1444,6 +1459,7 @@ public:
     static bool resetYes(void* self,const bmw::Parcel&) {
         Entry* e=static_cast<Entry*>(self);
         char path[128];
+        const bool rotaryWasOn=flagSet(kFlagRotaryOnly);
         for(int i=0;i<kFlags;++i){pkgPath(kFlagFile[i],path,sizeof(path));unlink(path);}
         for(size_t i=0;i<sizeof(kOldFlags)/sizeof(kOldFlags[0]);++i){pkgPath(kOldFlags[i],path,sizeof(path));unlink(path);}
         for(int c=0;c<kChoiceCount;++c){pkgPath(kChoices[c].file,path,sizeof(path));unlink(path);}
@@ -1462,6 +1478,7 @@ public:
         pkgPath(kDpi.file,path,sizeof(path));unlink(path);
         plog("settings reset to their defaults",0);
         if(dpiBefore!=dpi.def)e->reconnectForDpi(kDpiMin+dpi.def*kDpiStep);
+        if(rotaryWasOn)e->reconnectForRotary(false);
         e->showModels(true);
         e->backAdvanced.go(300);
         return true;

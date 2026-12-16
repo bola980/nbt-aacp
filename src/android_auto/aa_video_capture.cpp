@@ -809,6 +809,7 @@ int car_night()
 }
 
 const char* const kCarGpsFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/car-gps-on";
+const char* const kRotaryOnlyFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/rotary-only-on";
 const char* const kCarGpsFile = "/fs/ram3/nbt-aa-gps";
 
 bool read_car_gps(nbt::AASession& session)
@@ -996,6 +997,11 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     setenv("NBT_VID_RES", "1", 0); // 800x480 unless the service asks for 1280x720 (res720)
     const bool car_gps = c.live && access(kCarGpsFlag, F_OK) == 0;
     setenv("NBT_CAR_GPS", car_gps ? "1" : "0", 1);
+    // Rotary-only input (experimental): the descriptor omits the TouchScreen (sdr_builder patch
+    // rotary-only); read before the session so the phone sees it at connect, as car GPS above.
+    const bool rotary_only = c.live && access(kRotaryOnlyFlag, F_OK) == 0;
+    setenv("NBT_INPUT_ROTARY_ONLY", rotary_only ? "1" : "0", 1);
+    if (rotary_only) printf("AA_INPUT rotary-only descriptor (no TouchScreen)\n");
     if (car_gps) {
         const bool have = read_car_gps(session);
         printf("AA_GPS car GPS enabled (initial fix %s)\n", have ? "ready" : "waiting for CDS");
