@@ -6,6 +6,14 @@ Settings > About shows it for each slot.
 
 ## Unreleased (fork valinet/nbt-android-auto)
 
+- **Android Auto call/microphone audio** (experimental branch only, car-unvalidated): `aa_mic` now tries natp's
+  noise-reduced `MIC_Prepro` endpoint first (the CarPlay Siri scenario handshake with nbt_knob) and falls back to
+  the raw microphone bus, with DC blocking, fractional gain (`NBT_MIC_GAIN` / package `mic-gain`), a soft limiter
+  instead of hard clipping, optional channel select and noise gate, per-second level debug (`NBT_MIC_DEBUG` /
+  package `mic-debug`) and a capped RAM WAV diagnostic (`NBT_MIC_DIAG` / package `mic-diag`, max 60 s, off by
+  default). For calls kept inside Android Auto with Bluetooth HFP phone calls off on the phone. Host-tested
+  (`src/android_auto/test_aa_mic_dsp_host.cpp`); not driven yet.
+
 - **Rotary-Only Input (No Touch)** (Advanced, experimental branch only, off by default, car-unvalidated): the
   Android Auto descriptor omits the TouchScreen from input channel 7 (`NBT_INPUT_ROTARY_ONLY`, patch
   `nbt-aad-sdr_builder-rotary-only`), keeping every rotary/hard-key code, so apps stop stranding rotary focus on
