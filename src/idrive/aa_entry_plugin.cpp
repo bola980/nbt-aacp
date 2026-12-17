@@ -304,7 +304,8 @@ enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFl
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBackOff, kFlagPromptsMute, kFlagNavOff, kFlagWaze, kFlagF15Hud, kFlagHudLanes, kFlagStreetName,
-            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa, kFlags };
+            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa,
+            kFlagRotaryOnly, kFlagKnobInvert, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -312,7 +313,8 @@ const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel
                                      "voice-off","media-to-phone","session-logs","resume-back-off",
                                      "prompts-mute","cluster-nav-off","decoder.screennav","cluster-f15-hud",
                                      "hud-lanes","nav-street-name","carplay.500ma",
-                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa"};
+                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa",
+                                     "rotary-only-on","knob-invert-on"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -357,7 +359,8 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {2007,2008,kFlagStreetName,true},
                     {2601,2602,kFlag500mA,true},{2701,2702,kFlagMini,true},
                     {2013,2014,kFlagHud6wb,true},{3001,3002,kFlagCarGps,true},{3201,3202,kFlagWifiOff,false},
-                    {3204,3205,kFlagOnboardOn,true},{3207,3208,kFlagWifiAa,true}};
+                    {3204,3205,kFlagOnboardOn,true},{3207,3208,kFlagWifiAa,true},
+                    {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagKnobInvert,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // checkboxes greyed out while another flag is there (set) or not (!set): "Steering wheel button shows Favourites first"
 // while Bluetooth is kept (the CarPlay-only call mode only), the Waze arrows and the arrows' options while the cluster /
@@ -1445,6 +1448,7 @@ public:
         if(tm-e->lastBoxMs<300){plog("checkbox ignored: pressed just before",(int)b.action);return true;}
         e->lastBoxMs=tm;
         flagWrite(b.flag,!flagSet(b.flag));
+        if(b.flag==kFlagRotaryOnly)e->reconnectForRotary(flagSet(b.flag));
         if(b.flag==kFlagPanelAuto){   // "Show info overlay": the start of every session and the one running now
             if(flagSet(b.flag)){unlink("/fs/ram3/nbt-aa-panel-page2");unlink("/fs/ram3/nbt-aa-panel-off");}
             else touch("/fs/ram3/nbt-aa-panel-off");
@@ -1528,6 +1532,12 @@ public:
             plog("Android Auto DPI changed during an Android Auto session: reconnect requested",dpi);
         }else plog("Android Auto DPI changed: for the next Android Auto session",dpi);
     }
+    void reconnectForRotary(bool on) {
+        readStatus(&running);
+        if(running&&g_phoneKind==1){ touch(kReconnectFile);
+            plog("Rotary-Only Input changed during an Android Auto session: reconnect requested",on?1:0);
+        }else plog("Rotary-Only Input changed: for the next Android Auto session",on?1:0);
+    }
     // "Listen to audio": nbt_knob switches the source and starts the music
     static bool listenAction(void* self,const bmw::Parcel&) {
         Entry* e=static_cast<Entry*>(self);
@@ -1554,6 +1564,7 @@ public:
     static bool resetYes(void* self,const bmw::Parcel&) {
         Entry* e=static_cast<Entry*>(self);
         char path[128];
+        const bool rotaryWasOn=flagSet(kFlagRotaryOnly);
         for(int i=0;i<kFlags;++i){pkgPath(kFlagFile[i],path,sizeof(path));unlink(path);}
         for(size_t i=0;i<sizeof(kOldFlags)/sizeof(kOldFlags[0]);++i){pkgPath(kOldFlags[i],path,sizeof(path));unlink(path);}
         for(int c=0;c<kChoiceCount;++c){pkgPath(kChoices[c].file,path,sizeof(path));unlink(path);}
@@ -1564,6 +1575,7 @@ public:
         pkgPath(kDpi.file,path,sizeof(path));unlink(path);
         plog("settings reset to their defaults",0);
         if(dpiBefore!=dpi.def)e->reconnectForDpi(kDpiMin+dpi.def*kDpiStep);
+        if(rotaryWasOn)e->reconnectForRotary(false);
         e->showModels(true);
         e->backAdvanced.go(300);
         return true;
