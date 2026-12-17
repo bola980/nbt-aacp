@@ -26,10 +26,18 @@
 // with decoder.speedlimit ("Phone map speed limit: Cluster and HUD / Cluster only / HUD only", its word) and while the
 // Waze reader guides (status=1, src=screen): none with Apple Maps or Google Maps, whose own guidance is all they get
 // (owner 2026-12-15).
+// Ported HUD assets (hud-cluster-clean, hud_icon_geometry.hpp), each behind its own Advanced flag, off by default and
+// read live; with all three off nothing here changes: hud-us-sign-on draws the limit as a US MUTCD rectangle instead
+// of the European ring, hud-alert-icons-on draws a classified alert (the state file's optional alert_kind=police|
+// radar|construction|closed, which no current writer emits; an unclassified alert keeps the yellow triangle) as its
+// own icon, hud-3d-arrows-on draws our own maneuver arrow as a 3D perspective slab where upstream draws it (BMW's
+// gv shapes, when loaded, still win). The picture reader itself is unchanged: no US-sign detection and no alert
+// classification return with these assets, so a US sign on the phone is still not read and alert=1 stays generic.
 // usage: nbt_cluster [--seconds N]      Needs LD_LIBRARY_PATH=/opt/sys/lib:/lib:/usr/lib (DSI library).
 #include "most/client.hpp"
 #include "cluster_text.hpp"
 #include "cluster_arrows.hpp"
+#include "hud_icon_geometry.hpp"
 #include "cluster_detect.hpp"
 #include "gv_shapes.hpp"
 #include <ctype.h>
@@ -143,6 +151,17 @@ const char* const kLanesFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-lanes"
 const char* const kStreetNameFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/nav-street-name";
 const char* const kSpeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit";
 const char* const kSpeedFile = "/fs/ram3/nbt-aa-speedlimit";
+// the ported assets' flags (Advanced, off by default, read live each frame)
+const char* const kUsSignFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-us-sign-on";
+const char* const kAlertIconsFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-alert-icons-on";
+const char* const k3dArrowsFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/hud-3d-arrows-on";
+struct Assets { bool usSign, alertIcons, arrows3d; int key() const { return (usSign ? 1 : 0) + (alertIcons ? 2 : 0) + (arrows3d ? 4 : 0); } };
+Assets readAssets() {
+    Assets a; a.usSign = access(kUsSignFlag, F_OK) == 0;
+    a.alertIcons = access(kAlertIconsFlag, F_OK) == 0;
+    a.arrows3d = access(k3dArrowsFlag, F_OK) == 0;
+    return a;
+}
 // A 6WA whose HUD shows the cluster's own 05/06 (BainHAMMER's F34, mmsa-tech's F25 X3, discussions 67 / 69): with iDrive's
 // HUD navigation on, BMW draws its arrow there at HUD size (F34 trace: the cluster's arrow x 0.59, x 43..75, y 23..68).
 // hud-6wa-05 (set by hand, for HUD navigation kept on) maps ours as the HUD mirror's (g_xf), its line S,CX,CY if any.
@@ -646,6 +665,27 @@ void drawManeuver(const carrow::Style& st, int type, bool hasAngle, long long an
     const std::vector<carrow::Poly> v = carrow::maneuver(type, hasAngle, angle, exits, st);
     for (size_t i = 0; i < v.size(); ++i) polyline(v[i].p, v[i].type);
 }
+// the 3D arrow (hud-3d-arrows-on) in the same box drawManeuver would use. coloured: the colour HUD's palette
+// (white top, slate bevel and road, indices <= 0x0F); else every role in the colour already set, so a monochrome
+// surface gets the perspective silhouette without an invented palette index. topOnly: skip road and bevel where
+// no dimmer index is proven (the 6WB cluster, where grey 0x0E does not show, and its HUD mirror).
+void drawManeuver3d(const carrow::Style& st, int type, bool hasAngle, long long angle, const std::string& exits,
+                    bool coloured, bool topOnly) {
+    const hudicon::Shapes v = hudicon::maneuver3d(type, hasAngle, angle, exits, st.x0, st.y0, st.x1, st.y1);
+    int cur = -1;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (topOnly && v[i].role != hudicon::kRoleTop) continue;
+        if (coloured) {
+            const int want = v[i].role == hudicon::kRoleTop ? hudicon::kIndexArrowTop
+                             : v[i].role == hudicon::kRoleBevel ? hudicon::kIndexArrowBevel : hudicon::kIndexRoad;
+            if (want != cur) { colour(g_inst, (uint8_t)want); cur = want; }
+        }
+        std::vector<Pt> q;
+        for (size_t k = 0; k < v[i].p.size(); ++k) q.push_back(P(v[i].p[k].x, v[i].p[k].y));
+        polyline(q, 3);
+    }
+    if (coloured && cur != hudicon::kIndexArrowTop) colour(g_inst, (uint8_t)hudicon::kIndexArrowTop);
+}
 void detectCluster() {
     nbt::most::Msg q;
     q.txType = 0; q.varTag = 1; q.varVal = 0;
@@ -902,13 +942,13 @@ void laneRow(const std::vector<Lane>& lanes, const LaneRow& r) {
     }
 }
 
-struct Nav { int status, type, unit, type2, speedLimit; long long angle, dist; bool hasAngle, screen, alert; long mtime; std::string distText, road, road2, lanes, exits; };
+struct Nav { int status, type, unit, type2, speedLimit, alertKind; long long angle, dist; bool hasAngle, screen, alert, mph; long mtime; std::string distText, road, road2, lanes, exits; };
 bool readNav(Nav& n) {
     struct stat st;
     if (stat(kNav, &st) != 0) return false;
     FILE* f = fopen(kNav, "r");
     if (!f) return false;
-    n = Nav(); n.status = n.type = n.unit = n.speedLimit = 0; n.type2 = -1; n.angle = 0; n.dist = -1; n.hasAngle = n.screen = n.alert = false; n.mtime = (long)st.st_mtime;
+    n = Nav(); n.status = n.type = n.unit = n.speedLimit = n.alertKind = 0; n.type2 = -1; n.angle = 0; n.dist = -1; n.hasAngle = n.screen = n.alert = n.mph = false; n.mtime = (long)st.st_mtime;
     char line[300];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
@@ -931,16 +971,24 @@ bool readNav(Nav& n) {
     return true;
 }
 // the speed limit sign and alert badge nbt_decoder read off the phone's picture (nbt_sli.h, Rainer Tok's, discussion
-// 56, 2026-12-14): "limit=N\nalert=0|1\n", taken while at most 12 s old, a limit only from 5 to 160
+// 56, 2026-12-14): "limit=N\nalert=0|1\n", taken while at most 12 s old, a limit only from 5 to 160. Two optional
+// lines a future writer may add are read and otherwise ignored: "alert_kind=police|radar|construction|closed" (a
+// classified alert for hud-alert-icons-on; alert=1 alone stays generic) and "unit=mph" (recorded, not acted on:
+// the US rectangle is the hud-us-sign-on toggle's choice, so off stays upstream behaviour).
 void readSpeed(Nav& n) {
     struct stat st;
     FILE* f = stat(kSpeedFile, &st) == 0 && time(0) - (long)st.st_mtime <= 12 ? fopen(kSpeedFile, "r") : 0;
     if (!f) return;
-    char line[32];
+    char line[48];
     while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
         if (!strncmp(line, "limit=", 6)) n.speedLimit = atoi(line + 6);
+        else if (!strncmp(line, "alert_kind=", 11)) n.alertKind = hudicon::parseAlertKind(line + 11);
         else if (!strncmp(line, "alert=", 6)) n.alert = atoi(line + 6) > 0;
+        else if (!strcmp(line, "unit=mph")) n.mph = true;
     }
+    if (n.alertKind != hudicon::kAlertGeneric) n.alert = true;
     fclose(f);
     if (n.speedLimit < 5 || n.speedLimit > 160) n.speedLimit = 0;
 }
@@ -1154,13 +1202,58 @@ void alertBitmap(std::vector<uint32_t>& px, int cx) {
     for (int y = (int)(cy + 8); y <= (int)(cy + 10); ++y)
         for (int x = cx - 1; x <= cx + 1; ++x) blendPx(px, x, y, kBlack, 1.0);
 }
+// the ported assets in the top-line bitmap (full ARGB, so the exact colour coding): shapes from
+// hud_icon_geometry.hpp filled by a winding test, one colour per role
+void fillShapes(std::vector<uint32_t>& px, const hudicon::Shapes& v, const uint32_t roleColour[4]) {
+    for (size_t i = 0; i < v.size(); ++i) {
+        double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (size_t k = 0; k < v[i].p.size(); ++k) {
+            x0 = fmin(x0, v[i].p[k].x); x1 = fmax(x1, v[i].p[k].x);
+            y0 = fmin(y0, v[i].p[k].y); y1 = fmax(y1, v[i].p[k].y);
+        }
+        for (int y = (int)floor(y0); y <= (int)ceil(y1); ++y)
+            for (int x = (int)floor(x0); x <= (int)ceil(x1); ++x) {
+                bool inside = false;
+                const size_t m = v[i].p.size();
+                for (size_t a = 0, b = m - 1; a < m; b = a++) {
+                    const carrow::V pa = v[i].p[a], pb = v[i].p[b];
+                    if ((pa.y > y + 0.5) != (pb.y > y + 0.5) &&
+                        x + 0.5 < (pb.x - pa.x) * (y + 0.5 - pa.y) / (pb.y - pa.y) + pa.x)
+                        inside = !inside;
+                }
+                if (inside) blendPx(px, x, y, roleColour[v[i].role], 1.0);
+            }
+    }
+}
+// US MUTCD sign (hud-us-sign-on): white rectangle, black border, SPEED / LIMIT header bars over the number
+void usSpeedSign(std::vector<uint32_t>& px, int cx, int limit) {
+    const uint32_t roles[4] = { kBlack, kWhite, kBlack, kBlack };   // accent, fill, ink, lens
+    fillShapes(px, hudicon::usSignShapes(cx, 22, 20, true), roles);
+    char num[8]; snprintf(num, sizeof(num), "%d", limit);
+    const double h = 20 * hudicon::usDigitHeight((int)strlen(num));
+    drawNumber(px, num, cx, 22 + 20 * hudicon::kUsDigitBottom - h / 2, h, strlen(num) > 2 ? 2.4 : 2.9, kBlack);
+}
+// a classified alert icon (hud-alert-icons-on): police blue with a dark star, construction orange, radar red with a
+// cyan lens, closed lane red; shape carries it where colour cannot
+void alertKindBitmap(std::vector<uint32_t>& px, int cx, int kind) {
+    uint32_t roles[4] = { kRed, kWhite, kBlack, hudicon::kBmpLensCyan };
+    if (kind == hudicon::kAlertPolice) { roles[0] = hudicon::kBmpPoliceBlue; roles[2] = hudicon::kBmpPoliceStar; }
+    else if (kind == hudicon::kAlertConstruction) { roles[0] = kBlack; roles[1] = hudicon::kBmpConstruction; }
+    else if (kind == hudicon::kAlertClosedLane) roles[0] = hudicon::kBmpClosedRed;
+    else roles[0] = hudicon::kBmpRadarRed;
+    fillShapes(px, hudicon::alertShapes(kind, cx, 22, 19, true), roles);
+}
 // the whole top-line picture: road shield at the left, speed limit sign next to it, the alert after them (any may be
-// missing)
-std::vector<uint32_t> topLine(const std::string& sh, int limit, bool alert = false) {
+// missing). us / icons are the ported assets' toggles; an unclassified alert keeps the yellow triangle either way.
+std::vector<uint32_t> topLine(const std::string& sh, int limit, bool alert = false, int alertKind = 0,
+                              bool us = false, bool icons = false) {
     std::vector<uint32_t> px = sh.empty() ? std::vector<uint32_t>(kIconW * kIconH, kClear) : shield(sh[0] == 'A', sh.substr(1));
     int x = sh.empty() ? 23 : 80;
-    if (limit > 0) { speedSign(px, x, limit); x += 46; }
-    if (alert) alertBitmap(px, x);
+    if (limit > 0) { if (us) usSpeedSign(px, x, limit); else speedSign(px, x, limit); x += 46; }
+    if (alert) {
+        if (icons && alertKind != hudicon::kAlertGeneric) alertKindBitmap(px, x, alertKind);
+        else alertBitmap(px, x);
+    }
     return px;
 }
 // ---- the speed limit sign and alert as polygons, for a 6WA, its HUD mirror and the colour HUD (decoder.speedlimit) ----
@@ -1168,7 +1261,42 @@ std::vector<uint32_t> topLine(const std::string& sh, int limit, bool alert = fal
 // and a warning triangle of filled bands. Colours only on the colour HUD, his F11's palette: the ring and the triangle
 // amber 0x02, the digits white 0x04, and white again after the triangle (as he leaves it).
 const uint8_t kHudAmber = 0x02, kHudWhite = 0x04;
-void vectorSign(double cx, double cy, double r, int limit, bool colours) {
+// ported asset shapes (hud_icon_geometry.hpp) as filled polygons; colours maps each role to the colour HUD's
+// palette (indices <= 0x0F), else every role keeps the colour already set (monochrome surfaces)
+void drawHudShapes(const hudicon::Shapes& v, bool colours, int accent, int fill) {
+    int cur = -1;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (colours) {
+            const int want = v[i].role == hudicon::kRoleAccent ? accent
+                             : v[i].role == hudicon::kRoleFill ? fill
+                             : v[i].role == hudicon::kRoleLens ? hudicon::kIndexLens : hudicon::kIndexInk;
+            if (want != cur) { colour(g_inst, (uint8_t)want); cur = want; }
+        }
+        std::vector<Pt> q;
+        for (size_t k = 0; k < v[i].p.size(); ++k) q.push_back(P(v[i].p[k].x, v[i].p[k].y));
+        polyline(q, 3);
+    }
+}
+void vectorSign(double cx, double cy, double r, int limit, bool colours, bool us = false) {
+    if (us) {   // US MUTCD rectangle (hud-us-sign-on) instead of the ring
+        drawHudShapes(hudicon::usSignShapes(cx, cy, r, colours), colours, hudicon::kIndexInk, hudicon::kIndexFill);
+        if (colours) colour(g_inst, (uint8_t)hudicon::kIndexInk);
+        char num[8]; snprintf(num, sizeof(num), "%d", limit);
+        const size_t len = strlen(num);
+        const double h = r * hudicon::usDigitHeight((int)len), sc = h / 8, dw = 4 * sc, gap = sc * 1.4;
+        const double half = h * 0.068 > 0.75 ? h * 0.068 : 0.75;
+        double x0 = cx - (len * dw + (len - 1) * gap) / 2;
+        for (size_t k = 0; k < len; ++k, x0 += dw + gap) {
+            int n = 0; const double* p = vectorStrokes(num[k], n);
+            const double gx = x0 - (num[k] == '1' ? 0.4 * sc : 0), gy = cy + r * hudicon::kUsDigitBottom - h;
+            std::vector<carrow::V> run;
+            for (int i = 0; i <= n; ++i)
+                if (i == n || p[2 * i] < 0) { if (run.size() >= 2) polyline(carrow::ribbon(run, half)); run.clear(); }
+                else run.push_back(carrow::mk(gx + p[2 * i] * sc, gy + p[2 * i + 1] * sc));
+        }
+        if (colours) colour(g_inst, kHudWhite);
+        return;
+    }
     if (colours) colour(g_inst, kHudAmber);
     const double rim = r * 0.13 > 2.0 ? r * 0.13 : 2.0;
     const int parts = 2, steps = 12;
@@ -1195,7 +1323,13 @@ void vectorSign(double cx, double cy, double r, int limit, bool colours) {
             else run.push_back(carrow::mk(gx + p[2 * i] * sc, gy + p[2 * i + 1] * sc));
     }
 }
-void vectorAlert(double cx, double cy, double r, bool colours) {
+void vectorAlert(double cx, double cy, double r, bool colours, int alertKind = 0, bool icons = false) {
+    if (icons && alertKind != hudicon::kAlertGeneric) {   // classified icon (hud-alert-icons-on)
+        drawHudShapes(hudicon::alertShapes(alertKind, cx, cy, r, colours), colours,
+                      hudicon::alertAccentIndex(alertKind), hudicon::alertFillIndex(alertKind));
+        if (colours) colour(g_inst, kHudWhite);
+        return;
+    }
     if (colours) colour(g_inst, kHudAmber);
     const double hw = r * 0.10 > 0.95 ? r * 0.10 : 0.95;
     std::vector<carrow::V> legs, base, bar;
@@ -1226,11 +1360,20 @@ void hudFill(const Xf& x, double ax, double ay, double bx, double by, double sho
     p.push_back(hudPt(x, bx - nx * h, by - ny * h)); p.push_back(hudPt(x, ax - nx * h, ay - ny * h));
     polyline(p, 3);
 }
-void hudSign(int limit, bool alert) {
+void hudSign(int limit, bool alert, int alertKind = 0, bool us = false, bool icons = false) {
     const Xf x = hudXf();
     const double left = kBoxX0 * x.s + x.dx, r = floor(left - 5.5) / 2, cx = r + 0.5, cy = 44 + r + 0.5;
     colour(kDraw, kHudSignRing);
-    for (int k = 0; k < 16 && limit > 0; ++k) {
+    if (us && limit > 0) {   // US rectangle in the ring's box: border and header bars as hudFill strokes
+        const double w = r * hudicon::kUsHalfW;
+        hudFill(x, cx - w, cy - r, cx + w, cy - r, 3); hudFill(x, cx + w, cy - r, cx + w, cy + r, 3);
+        hudFill(x, cx + w, cy + r, cx - w, cy + r, 3); hudFill(x, cx - w, cy + r, cx - w, cy - r, 3);
+        for (int row = 0; row < 2; ++row) {
+            const double y = cy + r * ((row ? hudicon::kUsBar2Top : hudicon::kUsBar1Top) + hudicon::kUsBarH / 2);
+            hudFill(x, cx - w * hudicon::kUsBarHalfW, y, cx + w * hudicon::kUsBarHalfW, y, 2.5);
+        }
+    }
+    for (int k = 0; k < 16 && limit > 0 && !us; ++k) {
         std::vector<Pt> p(4);
         for (int e = 0; e < 2; ++e) {
             const double a = (k + e) * carrow::kPi / 8, nx = sin(a), ny = -cos(a), g = 1.5 * fabs(nx) + 0.55 * fabs(ny);
@@ -1242,46 +1385,85 @@ void hudSign(int limit, bool alert) {
     if (alert) {
         const double ra = 0.9 * r, ax = (kBoxX0 + kBoxW) * x.s + x.dx + left - cx, ay = cy + 0.11 * ra;
         const double bx = 0.98 * ra, by = ay + 0.78 * ra;
-        hudFill(x, ax, ay - ra, ax + bx, by, 4); hudFill(x, ax + bx, by, ax - bx, by, 3); hudFill(x, ax - bx, by, ax, ay - ra, 4);
-        hudFill(x, ax, ay - 0.2 * ra, ax, ay + 0.18 * ra, 4); hudFill(x, ax, ay + 0.42 * ra, ax, ay + 0.5 * ra, 4);
+        const bool kind = icons && alertKind != hudicon::kAlertGeneric;
+        if (kind && alertKind == hudicon::kAlertClosedLane) {   // octagon ring and X, in the triangle's box
+            for (int k = 0; k < 8; ++k) {
+                const double a0 = k * carrow::kPi / 4, a1 = (k + 1) * carrow::kPi / 4;
+                hudFill(x, ax + sin(a0) * ra * 0.85, ay + 0.05 * ra - cos(a0) * ra * 0.85,
+                        ax + sin(a1) * ra * 0.85, ay + 0.05 * ra - cos(a1) * ra * 0.85, 3);
+            }
+        } else {
+            hudFill(x, ax, ay - ra, ax + bx, by, 4); hudFill(x, ax + bx, by, ax - bx, by, 3); hudFill(x, ax - bx, by, ax, ay - ra, 4);
+        }
+        if (!kind) {
+            hudFill(x, ax, ay - 0.2 * ra, ax, ay + 0.18 * ra, 4); hudFill(x, ax, ay + 0.42 * ra, ax, ay + 0.5 * ra, 4);
+        } else {   // the class glyph in the digits' colour, shape carrying the meaning at this size
+            colour(kDraw, kHudSignDigits);
+            if (alertKind == hudicon::kAlertPolice) {
+                double sx[10], sy[10];
+                for (int i = 0; i < 10; ++i) {
+                    const double a = (-90.0 + i * 36.0) * carrow::kPi / 180.0;
+                    const double rr = (i % 2 == 0) ? ra * 0.34 : ra * 0.15;
+                    sx[i] = ax + cos(a) * rr; sy[i] = ay + ra * 0.18 + sin(a) * rr;
+                }
+                for (int i = 0; i < 10; ++i) hudFill(x, sx[i], sy[i], sx[(i + 1) % 10], sy[(i + 1) % 10], 2.5);
+            } else if (alertKind == hudicon::kAlertConstruction) {
+                for (int i = -1; i <= 1; ++i)
+                    hudFill(x, ax + i * ra * 0.3, ay + ra * 0.02, ax + i * ra * 0.3, ay + ra * 0.45, 3);
+            } else if (alertKind == hudicon::kAlertClosedLane) {
+                hudFill(x, ax - ra * 0.4, ay - ra * 0.35, ax + ra * 0.4, ay + ra * 0.45, 3);
+                hudFill(x, ax + ra * 0.4, ay - ra * 0.35, ax - ra * 0.4, ay + ra * 0.45, 3);
+            } else {   // radar: camera body outline and lens
+                hudFill(x, ax - ra * 0.34, ay, ax + ra * 0.34, ay, 2.5);
+                hudFill(x, ax + ra * 0.34, ay, ax + ra * 0.34, ay + ra * 0.36, 2.5);
+                hudFill(x, ax + ra * 0.34, ay + ra * 0.36, ax - ra * 0.34, ay + ra * 0.36, 2.5);
+                hudFill(x, ax - ra * 0.34, ay + ra * 0.36, ax - ra * 0.34, ay, 2.5);
+                hudFill(x, ax, ay + ra * 0.1, ax, ay + ra * 0.26, 3);
+            }
+            if (limit <= 0) colour(kDraw, kHudSignRing);
+        }
     }
     if (limit <= 0) return;
     colour(kDraw, kHudSignDigits); lineWidth(kDraw, 3);
     char num[8]; snprintf(num, sizeof(num), "%d", limit);
     const size_t len = strlen(num);
-    const double q = r - (len >= 3 ? 7.75 : 3.5), top = cy - q / 2;   // the lines' centres (shown 3 px taller): as tall as
-                                                                     // the ring leaves 3 px round them
+    // the lines' centres (shown 3 px taller): as tall as the ring leaves 3 px round them; in the US rectangle
+    // below the header bars, and narrowed when three digits would cross its border
+    const double q = us ? r * hudicon::usDigitHeight((int)len) : r - (len >= 3 ? 7.75 : 3.5);
+    const double top = us ? cy + r * hudicon::kUsDigitBottom - q : cy - q / 2;
     double w = 6.0 * (len - 1);
     for (size_t k = 0; k < len; ++k) w += num[k] == '1' ? 0 : 6;
+    const double fit = us && w > 0 ? fmin(1.0, (2 * r * hudicon::kUsHalfW * hudicon::kUsInnerHalfW - 4) / w) : 1.0;
+    w *= fit;
     double x0 = floor(cx - w / 2 + 0.5);
     for (size_t k = 0; k < len; ++k) {
         int n = 0; const double* p = hudStrokes(num[k], n);
-        const double dw = num[k] == '1' ? 0 : 6;
+        const double dw = (num[k] == '1' ? 0 : 6) * fit;
         std::vector<Pt> run;
         for (int i = 0; i <= n; ++i)
             if (i == n || p[2 * i] < 0) { polyline(run, 2); run.clear(); }
             else run.push_back(hudPt(x, x0 + p[2 * i] * dw / 4, top + p[2 * i + 1] * q / 8));
-        x0 += dw + 6;
+        x0 += dw + 6 * fit;
     }
 }
 // both beside a 6WA's arrow: the 6WA's top-right (r = 26, 52 px diameter, smooth 2-half ring and mitered ribbons
 // with wide inter-digit and ring gaps), its HUD mirror's sides (HUD surface coordinates, not mapped from the 6WA's),
 // and the colour HUD's bottom left (F11/F15, r = 14 with lanes to clear the lane row, r = 18 without), the alert above the sign there when the lane row takes the bottom.
 enum BadgePlace { kOn6wa, kOnMirror, kOnColourHud };
-void badges(BadgePlace at, bool lanes, int limit, bool alert) {
+void badges(BadgePlace at, bool lanes, int limit, bool alert, int alertKind = 0, bool us = false, bool icons = false) {
     if (at == kOn6wa) {
-        if (limit > 0) vectorSign(119, 36, 26, limit, false);
-        if (alert) vectorAlert(119, 77, 13, false);
+        if (limit > 0) vectorSign(119, 36, 26, limit, false, us);
+        if (alert) vectorAlert(119, 77, 13, false, alertKind, icons);
     } else if (at == kOnMirror) {
-        if (limit > 0) vectorSign(18, 49, 16, limit, false);
-        if (alert) vectorAlert(102, 49, 12, false);
+        if (limit > 0) vectorSign(18, 49, 16, limit, false, us);
+        if (alert) vectorAlert(102, 49, 12, false, alertKind, icons);
     } else if (lanes) {
         // colour HUD with lanes: stay left of kHudBadgeLaneRow's leftmost lane (x 58..70 at 5+ lanes)
-        if (limit > 0) vectorSign(40.5, 103, 14, limit, true);
-        if (alert) vectorAlert(40.5, limit > 0 ? 74 : 103, limit > 0 ? 12.2 : 13.5, true);
+        if (limit > 0) vectorSign(40.5, 103, 14, limit, true, us);
+        if (alert) vectorAlert(40.5, limit > 0 ? 74 : 103, limit > 0 ? 12.2 : 13.5, true, alertKind, icons);
     } else {
-        if (limit > 0) vectorSign(44, 100, 18, limit, true);
-        if (alert) vectorAlert(limit > 0 ? 80 : 44, 100, 15, true);
+        if (limit > 0) vectorSign(44, 100, 18, limit, true, us);
+        if (alert) vectorAlert(limit > 0 ? 80 : 44, 100, 15, true, alertKind, icons);
     }
 }
 // ImageAddBitmap, layout found on the car 2026-11-08 (ResultAck [inst][bitmapId][p5]; a wrong 4th byte = ErrorAck 06 04):
@@ -1297,11 +1479,13 @@ void addBitmap(unsigned inst, const std::vector<uint8_t>& rle) {
 // the top-line picture (road shield, speed sign, alert) into 0x18 and 0x19 when it changed, w x h = their size: a picture
 // must match it exactly (a 49 x 44 one came out as a striped band, car 2026-11-08). It is drawn 305 x 44, so another size
 // gets its middle rows from the left: in the HUD's 286 x 42 the sign (rows 1-42) and the shield stay whole
-void topPicture(const char* who, std::string& shown, const std::string& sh, int limit, bool alert, int w, int h) {
-    char key[32]; snprintf(key, sizeof(key), "%s|%d%s", sh.c_str(), limit, alert ? "|alert" : "");
+void topPicture(const char* who, std::string& shown, const std::string& sh, int limit, bool alert, int w, int h,
+                int alertKind = 0, bool us = false, bool icons = false) {
+    char key[48]; snprintf(key, sizeof(key), "%s|%d%s|%d%s%s", sh.c_str(), limit, alert ? "|alert" : "",
+                           icons ? alertKind : 0, us ? "|us" : "", icons ? "|icons" : "");
     if (key == shown) return;
     if (!sh.empty() || limit > 0 || alert) {
-        const std::vector<uint32_t> px = topLine(sh, limit, alert);
+        const std::vector<uint32_t> px = topLine(sh, limit, alert, alertKind, us, icons);
         std::vector<uint32_t> fit(w * h, kClear);
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w && x < kIconW; ++x)
@@ -1592,7 +1776,7 @@ int main(int argc, char** argv) {
     bool shown = false, barShown = false;
     unsigned cur6waBuf = layout.drawB;   // 6WA: next draw goes into the other buffer, then 20E swaps to it
     unsigned curHudBuf = k6waHudB;    // 6WA HUD: the same with 0x07/0x08
-    int drawn = -1000, drawnLimit = 0, drawnWhere = 0, hudLimit = 0; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
+    int drawn = -1000, drawnLimit = 0, drawnWhere = 0, hudLimit = 0, drawnAssets = -1, drawnAlertKind = 0; long long drawnAngle = -999; std::string drawnExits, drawnLanes;
     bool drawnAlert = false, hudAlert = false;
     std::string shownStreet = "\x01", shownHudStreet, shownDist = "\x01", shownUnit = "\x01", shownShield, shownHudShield;
     int lastBar = -1; unsigned lastBmw = 0;
@@ -1616,7 +1800,7 @@ int main(int argc, char** argv) {
             n.dist = 800 - ((t - t0) / 1000 * 25) % 800;
             char d[16]; snprintf(d, sizeof(d), "%lld", n.dist); n.distText = d;
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
-            n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
+            n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50; n.alert = false; n.alertKind = 0; n.mph = false;
         } else haveNav = readNav(n);
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
@@ -1716,6 +1900,7 @@ int main(int argc, char** argv) {
             const int big = n.type;                       // the current step, always (bar = its distance)
             const long long ang = n.hasAngle ? n.angle : -999;
             const int where = speedWhere();
+            const Assets assets = readAssets();   // the ported assets' toggles, live; all off = upstream behaviour
             if (where && n.status == 1 && n.screen && !demo) readSpeed(n);   // only while the Waze reader guides
             // with BMW's shapes, BMW's view of the manoeuvre (gv_shapes.hpp): its phase by the distance, the view by it
             int btype; unsigned bout;
@@ -1744,7 +1929,8 @@ int main(int argc, char** argv) {
                 const bool here = (where & (g_hud05 || colourHud ? kSpeedHud : kSpeedCluster)) != 0;
                 const bool inHud = (where & kSpeedHud) != 0;   // the HUD mirror's 0x07 / 0x08
                 const bool changed = big != drawn || ang != drawnAngle || n.exits != drawnExits || laneText != drawnLanes ||
-                                     limit != drawnLimit || alert != drawnAlert || where != drawnWhere || kind != drawnKind;
+                                     limit != drawnLimit || alert != drawnAlert || where != drawnWhere || kind != drawnKind ||
+                                     assets.key() != drawnAssets || n.alertKind != drawnAlertKind;
                 const bool due = g_hud && t - lastRefresh >= k6waRefreshMs;   // the re-send after a Check Control (above)
                 if (due) {   // a distance or unit that is hidden (there is none) stays so, and is shown with its next text
                     lastRefresh = t;
@@ -1787,10 +1973,12 @@ int main(int argc, char** argv) {
                         g_inst = nextBuf; g_item = 0;
                         clearInst(nextBuf);
                         g_xf = g_hud05;   // hud-6wa-05: at the HUD's size (above)
-                        drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
+                        if (assets.arrows3d) drawManeuver3d(st, big, n.hasAngle, n.angle, n.exits, colourHud, false);
+                        else drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
                         if (!lanes.empty()) laneRow(lanes, row);
                         g_xf = false;
-                        badges(g_hud05 ? kOnMirror : colourHud ? kOnColourHud : kOn6wa, !lanes.empty(), here ? limit : 0, here && alert);
+                        badges(g_hud05 ? kOnMirror : colourHud ? kOnColourHud : kOn6wa, !lanes.empty(), here ? limit : 0,
+                               here && alert, n.alertKind, assets.usSign, assets.alertIcons);
                     }
                     swapInst(cur6waBuf, nextBuf);
                     clearInst(cur6waBuf);
@@ -1801,17 +1989,19 @@ int main(int argc, char** argv) {
                         clearInst(nextHud);
                         colour(nextHud, kColour);   // the hand test that lit the HUD set colour 02 first
                         g_xf = true;
-                        drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
+                        if (assets.arrows3d) drawManeuver3d(st, big, n.hasAngle, n.angle, n.exits, false, false);
+                        else drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
                         if (!lanes.empty()) laneRow(lanes, row);
                         g_xf = false;
-                        badges(kOnMirror, !lanes.empty(), inHud ? limit : 0, inHud && alert);
+                        badges(kOnMirror, !lanes.empty(), inHud ? limit : 0, inHud && alert,
+                               n.alertKind, assets.usSign, assets.alertIcons);
                         swapInst(curHudBuf, nextHud);
                         clearInst(curHudBuf);
                         curHudBuf = nextHud;
                     }
                     g_inst = kDraw;
                     drawn = big; drawnAngle = ang; drawnExits = n.exits; drawnLanes = laneText; drawnLimit = limit; drawnAlert = alert;
-                    drawnWhere = where; drawnKind = kind;
+                    drawnWhere = where; drawnKind = kind; drawnAssets = assets.key(); drawnAlertKind = n.alertKind;
                 }
                 std::string dist = d.number;
                 if (dist.size() > 4) dist = dist.substr(0, 4);
@@ -1845,7 +2035,8 @@ int main(int argc, char** argv) {
                 // the arrow is redrawn only when it changes: a new lane row alone used to clear and redraw it too. The
                 // HUD's plane also when its speed sign or alert changes (decoder.speedlimit's word both / hud): drawn
                 // after the arrow, as the plane is only cleared as a whole
-                const bool arrow = big != drawn || ang != drawnAngle || n.exits != drawnExits || kind != drawnKind;
+                const bool arrow = big != drawn || ang != drawnAngle || n.exits != drawnExits || kind != drawnKind ||
+                                   assets.key() != drawnAssets || n.alertKind != drawnAlertKind;
                 const int hl = where & kSpeedHud ? n.speedLimit : 0; const bool ha = (where & kSpeedHud) && n.alert;
                 if (arrow || (g_hudDev && !g_hudBitmaps && (hl != hudLimit || ha != hudAlert))) {
                     if (arrow) {
@@ -1859,7 +2050,9 @@ int main(int argc, char** argv) {
                         } else {
                             clearInst(kDraw); g_item = 0x80;
                             colour(kDraw, kColour); lineWidth(kDraw, kLine);
-                            drawManeuver(carrow::style6wb(), big, n.hasAngle, n.angle, n.exits);
+                            if (assets.arrows3d)
+                                drawManeuver3d(carrow::style6wb(), big, n.hasAngle, n.angle, n.exits, false, true);
+                            else drawManeuver(carrow::style6wb(), big, n.hasAngle, n.angle, n.exits);
                         }
                     }
                     // the HUD: the same shapes filled (the style's filled look, the 6WA's), drawn while its plane is
@@ -1877,7 +2070,8 @@ int main(int argc, char** argv) {
                                 carrow::Style st = carrow::style6wb(); st.filled = st.fillOnly = true;
                                 clearInst(kDraw); colour(kDraw, kHudArrow);
                                 g_item = 0x80; g_hudCollect = g_outHud; g_hudHeld.clear();
-                                drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
+                                if (assets.arrows3d) drawManeuver3d(st, big, n.hasAngle, n.angle, n.exits, false, true);
+                                else drawManeuver(st, big, n.hasAngle, n.angle, n.exits);
                                 hudFlush();
                             }
                             visible(kDraw, true);
@@ -1885,10 +2079,11 @@ int main(int argc, char** argv) {
                         }
                         // the sign and the alert beside the arrow's box (hudSign), after the arrow is shown. With bitmaps
                         // (hud.on) the sign is in the HUD's own top-line picture instead (topPicture)
-                        if ((hl || ha) && !g_hudBitmaps) hudSign(hl, ha);
+                        if ((hl || ha) && !g_hudBitmaps) hudSign(hl, ha, n.alertKind, assets.usSign, assets.alertIcons);
                         hudLimit = hl; hudAlert = ha;
                     }
                     drawn = big; drawnAngle = ang; drawnExits = n.exits; drawnKind = kind;
+                    drawnAssets = assets.key(); drawnAlertKind = n.alertKind;
                 }
                 // with BMW's shapes, the HUD's guiding step as BMW's controller sends it (behaviour doc 4: 0x850822a,
                 // 0x85020dc): 1 before PREPARE, 2 in PREPARE, 3 from MAIN, at each new manoeuvre or change of step
@@ -1928,10 +2123,10 @@ int main(int argc, char** argv) {
                 const int limit = cl ? n.speedLimit : 0; const bool alert = cl && n.alert;
                 {   // with bitmaps (hud.on) the HUD gets its own picture, at its own size (below)
                     const bool hud = g_outHud; g_outHud = hud && !g_hudBitmaps;
-                    topPicture("cluster", shownShield, sh, limit, alert, kIconW, kIconH);
+                    topPicture("cluster", shownShield, sh, limit, alert, kIconW, kIconH, n.alertKind, assets.usSign, assets.alertIcons);
                     g_outHud = hud;
                 }
-                if (g_hudBitmaps) { OneTerminal hud(true); topPicture("hud", shownHudShield, sh, hl, ha, g_hudIconW, g_hudIconH); }
+                if (g_hudBitmaps) { OneTerminal hud(true); topPicture("hud", shownHudShield, sh, hl, ha, g_hudIconW, g_hudIconH, n.alertKind, assets.usSign, assets.alertIcons); }
                 if (!sh.empty()) street = ctext::street(withoutShield(road, sh));
                 if (street != shownStreet) { OneTerminal cluster(false); streetText(kStreet, street); shownStreet = street; }
                 if (g_hudDev) {   // the HUD's street in its layout 3: 24 characters, as PCichowczyc drove it; the road's
