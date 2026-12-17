@@ -17,6 +17,7 @@
 #include "aa_session.hpp"
 #include "aa_media_out.hpp"
 #include "aa_mic.hpp"
+#include "car_sensors.hpp"
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -988,6 +989,12 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     if (rotary_only) printf("AA_INPUT rotary-only descriptor (no TouchScreen)\n");
     g_aa_rotary_invert = c.live && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/aa-rotary-invert-on", F_OK) == 0;
     if (g_aa_rotary_invert) printf("AA_INPUT rotary direction inverted (AA only)\n");
+    // Build #3 car sensors (aa-car-sensors-on, default off, LOG ONLY): gear/speed from the
+    // plugin vehicle feed, parked/moving derived in car_sensors.hpp, logged on change in the
+    // 1 s loop below. Nothing is sent to the phone (no proven DRIVING_STATUS encoding yet).
+    const bool car_sensors = c.live && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/aa-car-sensors-on", F_OK) == 0;
+    int sensors_state = -1;
+    if (car_sensors) printf("AA_SENSORS car sensors log on (log only, nothing sent to phone)\n");
     const char* gps = getenv("NBT_CAR_GPS");
     const bool car_gps = c.live && gps && !strcmp(gps, "1");
     printf("AA_VIDEO_CAPTURE_BEGIN max_seconds=%u max_bytes=8388608 max_frames=%u no_display=1 no_audio_playback=1\n",
@@ -1077,6 +1084,21 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
             }
             if (car_gps)
                 car_position(session);
+            if (car_sensors) {
+                const int fd = open("/fs/ram3/nbt-aa-vehicle", O_RDONLY);
+                if (fd >= 0) {
+                    char b[1024];
+                    const ssize_t n = read(fd, b, sizeof(b) - 1);
+                    close(fd);
+                    b[n > 0 ? n : 0] = 0;
+                    const carsens::Reading r = carsens::parse(b);
+                    if ((int)r.state != sensors_state) {
+                        sensors_state = (int)r.state;
+                        printf("AA_SENSORS state=%s gear=%c speed_mm=%ld\n", carsens::stateName(r.state),
+                               r.gear ? r.gear : '?', r.speedMm);
+                    }
+                }
+            }
         }
         if (!bye_until && bg_focus && now_ms() >= next_focus_check && now_ms() - start >= 2000) {
             next_focus_check = now_ms() + 250;

@@ -161,6 +161,7 @@
       <raAction id="2069"/>
       <raAction id="2072"/>
       <raAction id="2075"/>
+      <raAction id="2078"/>
       <!-- "Android Auto DPI" (Advanced, user 2026-12-08): a gauge as Audio gain's; the plugin writes
            interface-dpi in the package (none for boot.sh's DPI) and the row's text, and during an Android Auto session
            has native_service connect the phone again -->
@@ -331,6 +332,7 @@
       <raBoolModel id="2070"/>
       <raBoolModel id="2073"/>
       <raBoolModel id="2076"/>
+      <raBoolModel id="2079"/>
       <raBoolModel id="2702"/>
       <raBoolModel id="786"/>
       <raBoolModel id="1020"/>
@@ -443,6 +445,7 @@
           <checkbox id="2071" action="2069" model="2070" text="US speed limit sign (MPH rectangle)"/>
           <checkbox id="2074" action="2072" model="2073" text="Waze alert icons by type"/>
           <checkbox id="2077" action="2075" model="2076" text="3D navigation arrows in cluster / HUD"/>
+          <checkbox id="2080" action="2078" model="2079" text="Car sensors log (gear/speed, experimental)"/>
           <gauge action="1105" id="1104" model="1107" textModel="1106"/>
           <button id="826" action="716" model="753" text="Reset"/>
           <button id="86" action="80" model="82" text="Reboot"/>

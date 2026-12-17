@@ -312,7 +312,7 @@ enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFl
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBackOff, kFlagPromptsMute, kFlagNavOff, kFlagWaze, kFlagF15Hud, kFlagHudLanes, kFlagStreetName,
             kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa, kFlagRotaryOnly, kFlagAaRotaryInvert, kFlagMicPrepro,
-            kFlagUsSign, kFlagAlertIcons, kFlag3dArrows, kFlags };
+            kFlagUsSign, kFlagAlertIcons, kFlag3dArrows, kFlagCarSensors, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -321,7 +321,7 @@ const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel
                                      "prompts-mute","cluster-nav-off","decoder.screennav","cluster-f15-hud",
                                      "hud-lanes","nav-street-name","carplay.500ma",
                                      "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa","rotary-only-on","aa-rotary-invert-on","mic-prepro-on",
-                                     "hud-us-sign-on","hud-alert-icons-on","hud-3d-arrows-on"};
+                                     "hud-us-sign-on","hud-alert-icons-on","hud-3d-arrows-on","aa-car-sensors-on"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -368,7 +368,7 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {2013,2014,kFlagHud6wb,true},{3001,3002,kFlagCarGps,true},{3201,3202,kFlagWifiOff,false},
                     {3204,3205,kFlagOnboardOn,true},{3207,3208,kFlagWifiAa,true},
                     {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagAaRotaryInvert,true},{2066,2067,kFlagMicPrepro,true},
-                    {2069,2070,kFlagUsSign,true},{2072,2073,kFlagAlertIcons,true},{2075,2076,kFlag3dArrows,true}};
+                    {2069,2070,kFlagUsSign,true},{2072,2073,kFlagAlertIcons,true},{2075,2076,kFlag3dArrows,true},{2078,2079,kFlagCarSensors,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // checkboxes greyed out while another flag is there (set) or not (!set): "Steering wheel button shows Favourites first"
 // while Bluetooth is kept (the CarPlay-only call mode only), the Waze arrows and the arrows' options while the cluster /
@@ -756,6 +756,7 @@ void cdsLog(const char* name,const char* file,const bmw::BasicString<unsigned sh
 volatile int g_gear=-1;   // the last driving.gear number (pdc_state.hpp), -1 not known yet
 // for CarPlay's location, only with car-gps-on (g_gpsOn, CdsSubscribe): vehicle_feed.hpp
 bool g_gpsOn=false;
+bool g_sensorsOn=false;   // Build #3 aa-car-sensors-on (default off): vehicle feed also written for AA sensor logging
 vfeed::Feed g_vehicle;
 void vehicleFile(){
     char b[800];const size_t n=vfeed::text(g_vehicle,b,sizeof(b));
@@ -767,7 +768,7 @@ bool onGear(void*,const bmw::BasicString<unsigned short>& v){
     char text[160];cdsText(v,text,sizeof(text));
     const int g=carNumber(text);
     if(g>=0)g_gear=g;
-    if(g_gpsOn){vfeed::gear(g_vehicle,g,now_ms());vehicleFile();}
+    if(g_gpsOn||g_sensorsOn){vfeed::gear(g_vehicle,g,now_ms());vehicleFile();}
     return true;
 }
 // Night mode (user 2026-11-17: Waze stayed white at night): the core advertises the NIGHT_MODE sensor but nothing fed it,
@@ -983,7 +984,7 @@ template<int I> bool onTrip(void*,const bmw::BasicString<unsigned short>& v){
         if(g_trip[i][0])n+=snprintf(buf+n,sizeof(buf)-n,"%s %s\n",kTripNames[i],g_trip[i]);
     int fd=open("/fs/ram3/nbt-aa-trip.new",O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd>=0){write(fd,buf,n);close(fd);rename("/fs/ram3/nbt-aa-trip.new","/fs/ram3/nbt-aa-trip");}
-    if(I==6&&g_gpsOn){   // driving.speedActual
+    if(I==6&&(g_gpsOn||g_sensorsOn)){   // driving.speedActual
         double s;
         if(cdsNum(g_trip[6],"speedActual",&s)&&vfeed::speed(g_vehicle,s,now_ms()))vehicleFile();
     }
@@ -1050,7 +1051,7 @@ public:
         bmw::CdsDelegate dk={app,&onKeyPosition},dh={app,&onHmiDisplay};
         bmw::BasicString<char> vn("vehicle.VIN");
         bmw::CdsDelegate dv={app,&onVin};
-        g_gpsOn=flagSet(kFlagCarGps);   // before the handlers: the first values may come at once
+        g_gpsOn=flagSet(kFlagCarGps); g_sensorsOn=flagSet(kFlagCarSensors);   // before the handlers: the first values may come at once
         app->cdsAddPropertyChangedEventHandler(g,0,dg);
         app->cdsAddPropertyChangedEventHandler(p,0,dp);
         app->cdsAddPropertyChangedEventHandler(d,0,dd);
