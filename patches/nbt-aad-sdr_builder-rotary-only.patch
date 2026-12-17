@@ -5,19 +5,21 @@ diff --git a/milestone-7/src/aa_session.cpp b/milestone-7/src/aa_session.cpp
 index ff74bcc..e2a62b5 100644
 --- a/milestone-7/src/aa_session.cpp
 +++ b/milestone-7/src/aa_session.cpp
-@@ -841,6 +841,7 @@ bool AASession::sendServiceDiscoveryResponse() {
+@@ -842,6 +842,7 @@ bool AASession::sendServiceDiscoveryResponse() {
          dropSdrChannels(sdr);
          retypeGuidanceSink(sdr);
          addSystemAudioSink(sdr);
+         limitGuidanceOffers(sdr);
 +        patchInputConfig(sdr);
-                  plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
+         plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
      } else {
-@@ -850,6 +851,7 @@ bool AASession::sendServiceDiscoveryResponse() {
+@@ -851,6 +852,7 @@ bool AASession::sendServiceDiscoveryResponse() {
          dropSdrChannels(sdr);
          retypeGuidanceSink(sdr);
          addSystemAudioSink(sdr);
+         limitGuidanceOffers(sdr);
 +        patchInputConfig(sdr);
-                  plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
+         plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
      }
 diff --git a/milestone-7/src/sdr_builder.cpp b/milestone-7/src/sdr_builder.cpp
 index d7bf182..9f78950 100644
