@@ -20,7 +20,7 @@ static void putFieldVarint(std::vector<uint8_t>& o, int field, uint64_t v) {
 
 // The DHU blob's channel 7 shape: descriptor{id=7, input_source=4{
 //   keycodes=1 (packed), touchscreen=2{1280,480,2,0}, touchpad=3{240,240,...}, 5=0}}
-static std::vector<uint8_t> makeSdr() {
+static std::vector<uint8_t> makeSdr(bool withTouch = true, bool withPad = true) {
     static const int kKeys[] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,
                                 81,84,85,87,88,126,127,268,269,270,271,
                                 65536,65537,65538,65539,65540,65541,65542,65543};
@@ -37,8 +37,8 @@ static std::vector<uint8_t> makeSdr() {
     putFieldVarint(pad, 3, 1);
     std::vector<uint8_t> input;
     putLen(input, 1, &keys[0], keys.size());
-    putLen(input, 2, &touch[0], touch.size());
-    putLen(input, 3, &pad[0], pad.size());
+    if (withTouch) putLen(input, 2, &touch[0], touch.size());
+    if (withPad) putLen(input, 3, &pad[0], pad.size());
     putFieldVarint(input, 5, 0);
     std::vector<uint8_t> ch7;
     putFieldVarint(ch7, 1, 7);
@@ -141,19 +141,63 @@ int main() {
     CHECK(!sdrcfg::patchInputConfig(off, false));
     CHECK(off == orig);
 
-    // Enabled: TouchScreen stripped, keycodes and touchpad preserved,
-    // blob shrinks by exactly the touchscreen field (key+len+10 bytes).
+    // Enabled: TouchScreen and TouchPad stripped, keycodes preserved,
+    // blob shrinks by exactly both fields (12 + 10 bytes incl. key+len).
     std::vector<uint8_t> on = orig;
     CHECK(sdrcfg::patchInputConfig(on, true));
-    CHECK(on.size() == orig.size() - 12);
+    CHECK(on.size() == orig.size() - 22);
     CHECK(inspect(on, touch, pad, keys));
     CHECK(!touch);
-    CHECK(pad);
+    CHECK(!pad);
     CHECK(keys.size() == 42);
     const int kMust[] = {3,4,5,19,20,21,22,23,84,87,88,
                          65536,65537,65538,65539,65540,65541,65542,65543};
     for (size_t i = 0; i < sizeof(kMust) / sizeof(kMust[0]); ++i)
         CHECK(has(keys, (uint64_t)kMust[i]));
+
+    // TouchPad alone (no TouchScreen) is still stripped and reported.
+    const std::vector<uint8_t> padOnlyOrig = makeSdr(false, true);
+    std::vector<uint8_t> padOnly = padOnlyOrig;
+    CHECK(sdrcfg::patchInputConfig(padOnly, true));
+    CHECK(padOnly.size() == padOnlyOrig.size() - 10);
+    CHECK(inspect(padOnly, touch, pad, keys));
+    CHECK(!touch && !pad);
+    CHECK(keys.size() == 42);
+
+    // TouchScreen alone (no TouchPad) is still stripped and reported.
+    const std::vector<uint8_t> touchOnlyOrig = makeSdr(true, false);
+    std::vector<uint8_t> touchOnly = touchOnlyOrig;
+    CHECK(sdrcfg::patchInputConfig(touchOnly, true));
+    CHECK(touchOnly.size() == touchOnlyOrig.size() - 12);
+    CHECK(inspect(touchOnly, touch, pad, keys));
+    CHECK(!touch && !pad);
+    CHECK(keys.size() == 42);
+
+    // Neither field present: enabled pass is a byte-identical no-op.
+    const std::vector<uint8_t> neitherOrig = makeSdr(false, false);
+    std::vector<uint8_t> neither = neitherOrig;
+    CHECK(!sdrcfg::patchInputConfig(neither, true));
+    CHECK(neither == neitherOrig);
+
+    // Another channel carrying fields 2/3 in its input source is copied
+    // byte for byte; only channel 7 loses its TouchScreen/TouchPad.
+    std::vector<uint8_t> otherTouch, otherPad, otherInput, otherCh, otherField;
+    putFieldVarint(otherTouch, 1, 800);
+    putFieldVarint(otherPad, 1, 100);
+    putLen(otherInput, 2, &otherTouch[0], otherTouch.size());
+    putLen(otherInput, 3, &otherPad[0], otherPad.size());
+    putFieldVarint(otherCh, 1, 8);
+    putLen(otherCh, 4, &otherInput[0], otherInput.size());
+    putLen(otherField, 1, &otherCh[0], otherCh.size());
+    std::vector<uint8_t> withOther = otherField;
+    withOther.insert(withOther.end(), orig.begin(), orig.end());
+    const size_t withOtherSize = withOther.size();
+    CHECK(sdrcfg::patchInputConfig(withOther, true));
+    CHECK(withOther.size() == withOtherSize - 22);
+    CHECK(memcmp(&withOther[0], &otherField[0], otherField.size()) == 0);
+    CHECK(inspect(withOther, touch, pad, keys));
+    CHECK(!touch && !pad);
+    CHECK(keys.size() == 42);
 
     // Idempotent: a second pass changes nothing.
     std::vector<uint8_t> again = on;

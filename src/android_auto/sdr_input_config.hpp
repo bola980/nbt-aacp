@@ -4,13 +4,14 @@
 // The ServiceDiscoveryResponse is Google's canned DHU protobuf blob, patched
 // byte-wise at runtime (patches/nbt-aad-zz-sensor-gps.patch). Its input
 // channel 7 declares a TouchScreen (input source field 2, 1280x480 in the
-// blob, height rewritten by patchTouchConfig) that a non-touch NBT screen
-// does not have, so apps that trust the descriptor (Spotify search) strand
-// rotary focus on touch-only targets. patchInputConfig rebuilds channel 7
-// omitting only the TouchScreen submessage: the packed keycodes (input
-// source field 1: HOME/BACK/CALL, DPAD, SEARCH, steering 87/88, rotary
-// 65536..65543), the touchpad field 3 and every other channel are copied
-// byte for byte. Disabled, or on any parse error, the blob is untouched.
+// blob, height rewritten by patchTouchConfig) and a TouchPad (field 3)
+// that a non-touch NBT screen does not have, so apps that trust the
+// descriptor (Spotify search) strand rotary focus on touch-only targets.
+// patchInputConfig rebuilds channel 7 omitting only the TouchScreen and
+// TouchPad submessages: the packed keycodes (input source field 1:
+// HOME/BACK/CALL, DPAD, SEARCH, steering 87/88, rotary 65536..65543) and
+// every other channel are copied byte for byte. Disabled, or on any parse
+// error, the blob is untouched.
 //
 // This header is the host-testable copy of the logic; the runtime copy lives
 // in patches/nbt-aad-sdr_builder-rotary-only.patch (sdr_builder.cpp in the
@@ -56,9 +57,9 @@ inline bool skipValue(const uint8_t* p, size_t n, size_t& pos, int wt) {
     return false;
 }
 
-// Copies an InputSource message dropping field 2 (TouchScreen). Sets
-// *dropped when a TouchScreen was present; false on a parse error.
-inline bool stripTouchscreen(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& dropped) {
+// Copies an InputSource message dropping fields 2 (TouchScreen) and 3
+// (TouchPad). Sets *dropped when either was present; false on parse error.
+inline bool stripTouchFields(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& dropped) {
     dropped = false;
     size_t pos = 0;
     while (pos < n) {
@@ -67,15 +68,15 @@ inline bool stripTouchscreen(const uint8_t* p, size_t n, std::vector<uint8_t>& o
         if (!getVarint(p, n, pos, key)) return false;
         const int f = (int)(key >> 3), wt = (int)(key & 7);
         if (!skipValue(p, n, pos, wt)) return false;
-        if (f == 2 && wt == 2) { dropped = true; continue; }
+        if ((f == 2 || f == 3) && wt == 2) { dropped = true; continue; }
         out.insert(out.end(), p + start, p + pos);
     }
     return true;
 }
 
 // Copies a ChannelDescriptor; when it is channel 7, its input source
-// (field 4) goes through stripTouchscreen. *changed is set only when a
-// TouchScreen was actually removed. False on a parse error.
+// (field 4) goes through stripTouchFields. *changed is set only when a
+// TouchScreen or TouchPad was actually removed. False on a parse error.
 inline bool rebuildChannel(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& changed) {
     changed = false;
     uint64_t cid = 0;
@@ -102,7 +103,7 @@ inline bool rebuildChannel(const uint8_t* p, size_t n, std::vector<uint8_t>& out
             if (!getVarint(p, n, q, l) || q + l != pos) return false;
             std::vector<uint8_t> sub;
             bool dropped = false;
-            if (!stripTouchscreen(p + q, (size_t)l, sub, dropped)) return false;
+            if (!stripTouchFields(p + q, (size_t)l, sub, dropped)) return false;
             if (dropped) {
                 putLen(out, 4, sub.empty() ? (const uint8_t*)NULL : &sub[0], sub.size());
                 changed = true;
@@ -114,9 +115,10 @@ inline bool rebuildChannel(const uint8_t* p, size_t n, std::vector<uint8_t>& out
     return true;
 }
 
-// Rotary-only input: rebuild channel 7 without the TouchScreen submessage.
-// Returns true when the descriptor changed. Disabled, empty, malformed or
-// already touch-free input leaves sdr byte-identical.
+// Rotary-only input: rebuild channel 7 without the TouchScreen and
+// TouchPad submessages. Returns true when the descriptor changed.
+// Disabled, empty, malformed or already touch-free input leaves sdr
+// byte-identical.
 inline bool patchInputConfig(std::vector<uint8_t>& sdr, bool rotaryOnly) {
     if (!rotaryOnly || sdr.empty()) return false;
     std::vector<uint8_t> out;

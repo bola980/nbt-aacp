@@ -1,4 +1,4 @@
-NBT-AAD patch: rotary-only input descriptor (NBT_INPUT_ROTARY_ONLY=1 omits the TouchScreen from channel 7; experimental, car-unvalidated).
+NBT-AAD patch: rotary-only input descriptor (NBT_INPUT_ROTARY_ONLY=1 omits the TouchScreen and TouchPad from channel 7; experimental, car-unvalidated).
 Upstream: https://github.com/Sq00ky/Supra-iDrive6-Android-Auto commit 41975f2 (PolyForm Noncommercial 1.0.0).
 
 diff --git a/milestone-7/src/aa_session.cpp b/milestone-7/src/aa_session.cpp
@@ -22,7 +22,7 @@ index ff74bcc..e2a62b5 100644
          plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
      }
 diff --git a/milestone-7/src/sdr_builder.cpp b/milestone-7/src/sdr_builder.cpp
-index d7bf182..9f78950 100644
+index d7bf182..6f922d6 100644
 --- a/milestone-7/src/sdr_builder.cpp
 +++ b/milestone-7/src/sdr_builder.cpp
 @@ -171,6 +171,110 @@ int dropSdrChannels(std::vector<uint8_t>& sdr) {
@@ -40,8 +40,8 @@ index d7bf182..9f78950 100644
 +    return false;
 +}
 +
-+// Copies an InputSource message dropping field 2 (TouchScreen).
-+bool stripTouchscreen(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& dropped) {
++// Copies an InputSource message dropping fields 2 (TouchScreen) and 3 (TouchPad).
++bool stripTouchFields(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& dropped) {
 +    dropped = false;
 +    size_t pos = 0;
 +    while (pos < n) {
@@ -50,13 +50,13 @@ index d7bf182..9f78950 100644
 +        if (!getVarint(p, n, pos, key)) return false;
 +        const int f = (int)(key >> 3), wt = (int)(key & 7);
 +        if (!skipInputValue(p, n, pos, wt)) return false;
-+        if (f == 2 && wt == 2) { dropped = true; continue; }
++        if ((f == 2 || f == 3) && wt == 2) { dropped = true; continue; }
 +        out.insert(out.end(), p + start, p + pos);
 +    }
 +    return true;
 +}
 +
-+// Copies a ChannelDescriptor; channel 7's input source (field 4) loses its TouchScreen.
++// Copies a ChannelDescriptor; channel 7's input source (field 4) loses TouchScreen/TouchPad.
 +bool rebuildInputChannel(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& changed) {
 +    changed = false;
 +    uint64_t cid = 0;
@@ -83,7 +83,7 @@ index d7bf182..9f78950 100644
 +            if (!getVarint(p, n, q, l) || q + l != pos) return false;
 +            std::vector<uint8_t> sub;
 +            bool dropped = false;
-+            if (!stripTouchscreen(p + q, (size_t)l, sub, dropped)) return false;
++            if (!stripTouchFields(p + q, (size_t)l, sub, dropped)) return false;
 +            if (dropped) {
 +                putLen(out, 4, sub.empty() ? NULL : &sub[0], sub.size());
 +                changed = true;
@@ -127,7 +127,7 @@ index d7bf182..9f78950 100644
 +        out.insert(out.end(), &sdr[0] + start, &sdr[0] + pos);
 +    }
 +    if (changed) {
-+        printf("[SDR] rotary-only input: TouchScreen omitted from channel 7 (NBT_INPUT_ROTARY_ONLY=1)\n");
++        printf("[SDR] rotary-only input: TouchScreen/TouchPad omitted from channel 7 (NBT_INPUT_ROTARY_ONLY=1)\n");
 +        sdr.swap(out);
 +    }
 +    return changed;
@@ -137,7 +137,7 @@ index d7bf182..9f78950 100644
      int f = nbt::envFlag("NBT_SYSTEM_SINK");
      bool on = (f < 0) ? nbt::browserAudioEnabled() : (f == 1);
 diff --git a/milestone-7/src/sdr_builder.hpp b/milestone-7/src/sdr_builder.hpp
-index aa38e95..8f9d8e9 100644
+index aa38e95..2ac7326 100644
 --- a/milestone-7/src/sdr_builder.hpp
 +++ b/milestone-7/src/sdr_builder.hpp
 @@ -44,6 +44,14 @@ bool patchTouchConfig(std::vector<uint8_t>& sdr);
@@ -145,8 +145,8 @@ index aa38e95..8f9d8e9 100644
  int dropSdrChannels(std::vector<uint8_t>& sdr);
  
 +// Rotary-only input (experimental, car-unvalidated): with NBT_INPUT_ROTARY_ONLY=1, rebuilds input
-+// channel 7 omitting the TouchScreen submessage (input source field 2), keeping the packed keycodes
-+// (HOME/BACK/CALL, DPAD, SEARCH, steering 87/88, rotary 65536..65543), the touchpad field and every
++// channel 7 omitting the TouchScreen/TouchPad submessages (input source fields 2/3), keeping the
++// packed keycodes (HOME/BACK/CALL, DPAD, SEARCH, steering 87/88, rotary 65536..65543) and every
 +// other channel byte for byte, so apps stop stranding rotary focus on touch-only targets (Spotify
 +// search on non-touch NBT screens). Default off: the descriptor is byte-identical to upstream.
 +// Returns true when the descriptor changed.
