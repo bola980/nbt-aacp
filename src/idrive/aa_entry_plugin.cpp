@@ -304,8 +304,7 @@ enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFl
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBackOff, kFlagPromptsMute, kFlagNavOff, kFlagWaze, kFlagF15Hud, kFlagHudLanes, kFlagStreetName,
-            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa,
-            kFlagRotaryOnly, kFlagKnobInvert, kFlags };
+            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa, kFlagRotaryOnly, kFlagAaRotaryInvert, kFlagMicPrepro, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -313,8 +312,7 @@ const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel
                                      "voice-off","media-to-phone","session-logs","resume-back-off",
                                      "prompts-mute","cluster-nav-off","decoder.screennav","cluster-f15-hud",
                                      "hud-lanes","nav-street-name","carplay.500ma",
-                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa",
-                                     "rotary-only-on","knob-invert-on"};
+                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa","rotary-only-on","aa-rotary-invert-on","mic-prepro-on"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -360,7 +358,7 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {2601,2602,kFlag500mA,true},{2701,2702,kFlagMini,true},
                     {2013,2014,kFlagHud6wb,true},{3001,3002,kFlagCarGps,true},{3201,3202,kFlagWifiOff,false},
                     {3204,3205,kFlagOnboardOn,true},{3207,3208,kFlagWifiAa,true},
-                    {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagKnobInvert,true}};
+                    {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagAaRotaryInvert,true},{2066,2067,kFlagMicPrepro,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // checkboxes greyed out while another flag is there (set) or not (!set): "Steering wheel button shows Favourites first"
 // while Bluetooth is kept (the CarPlay-only call mode only), the Waze arrows and the arrows' options while the cluster /

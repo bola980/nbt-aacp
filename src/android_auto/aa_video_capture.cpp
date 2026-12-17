@@ -833,6 +833,12 @@ bool allowed_key(unsigned k)
            k == 65536 || k == 65537 || k == 65538 || k == 65540;
 }
 
+// AA-only rotary invert (car-test-aio, default off): read once at session start in
+// nbt_video_capture_run; flips only the AA ROTARY_CONTROLLER relative event below.
+// CarPlay/native iDrive never see this flag (no NBT_KNOB_INVERT), and OFF passes
+// the delta unchanged with no thread, polling, or per-event file I/O.
+bool g_aa_rotary_invert = false;
+
 struct InputLines {
     char b[256]; // partial line buffer
     size_t n;
@@ -857,7 +863,7 @@ void handle_input(int fd, InputLines& in, nbt::AASession& session)
             int value = 0;
             if (sscanf(start, "%c %u %d", &kind, &key, &value) == 3 && allowed_key(key)) {
                 if (kind == 'R' && key == 65536 && value >= -20 && value <= 20 && value)
-                    session.postRelativeEvent(key, value);
+                    session.postRelativeEvent(key, g_aa_rotary_invert ? -value : value);
                 else if (kind == 'K' && (value == 0 || value == 1))
                     session.postKeyEvent(key, value == 1);
             }
@@ -980,6 +986,8 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
     const bool rotary_only = c.live && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/rotary-only-on", F_OK) == 0;
     setenv("NBT_INPUT_ROTARY_ONLY", rotary_only ? "1" : "0", 1);
     if (rotary_only) printf("AA_INPUT rotary-only descriptor (no TouchScreen)\n");
+    g_aa_rotary_invert = c.live && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/aa-rotary-invert-on", F_OK) == 0;
+    if (g_aa_rotary_invert) printf("AA_INPUT rotary direction inverted (AA only)\n");
     const char* gps = getenv("NBT_CAR_GPS");
     const bool car_gps = c.live && gps && !strcmp(gps, "1");
     printf("AA_VIDEO_CAPTURE_BEGIN max_seconds=%u max_bytes=8388608 max_frames=%u no_display=1 no_audio_playback=1\n",
