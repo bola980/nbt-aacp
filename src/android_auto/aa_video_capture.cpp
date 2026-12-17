@@ -976,6 +976,10 @@ extern "C" int nbt_video_capture_run(nbt_capture_transfer transfer, void* contex
         printf("AA_NIGHT car is in %s mode at session start\n", night_posted ? "night" : "day");
     }
     long long next_night_check = 0;
+    // Rotary-only input (build1, default off): descriptor omits TouchScreen (sdr patch rotary-only)
+    const bool rotary_only = c.live && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/rotary-only-on", F_OK) == 0;
+    setenv("NBT_INPUT_ROTARY_ONLY", rotary_only ? "1" : "0", 1);
+    if (rotary_only) printf("AA_INPUT rotary-only descriptor (no TouchScreen)\n");
     const char* gps = getenv("NBT_CAR_GPS");
     const bool car_gps = c.live && gps && !strcmp(gps, "1");
     printf("AA_VIDEO_CAPTURE_BEGIN max_seconds=%u max_bytes=8388608 max_frames=%u no_display=1 no_audio_playback=1\n",

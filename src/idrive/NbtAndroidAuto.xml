@@ -147,6 +147,9 @@
       <raAction id="3201"/>
       <raAction id="3204"/>
       <raAction id="3207"/>
+      <!-- Rotary-Only Input + Invert rotary direction (Advanced, build1; default off) -->
+      <raAction id="2060"/>
+      <raAction id="2063"/>
       <!-- "Android Auto DPI" (Advanced, user 2026-12-08): a gauge as Audio gain's; the plugin writes
            interface-dpi in the package (none for boot.sh's DPI) and the row's text, and during an Android Auto session
            has native_service connect the phone again -->
@@ -311,6 +314,8 @@
       <raBoolModel id="3202"/>
       <raBoolModel id="3205"/>
       <raBoolModel id="3208"/>
+      <raBoolModel id="2061"/>
+      <raBoolModel id="2064"/>
       <raBoolModel id="2702"/>
       <raBoolModel id="786"/>
       <raBoolModel id="1020"/>
@@ -417,6 +422,8 @@
           <checkbox id="835" action="725" model="789" text="Hide CarPlay / Android Auto picture (debug)"/>
           <!-- a gauge (user 2026-12-08): Android Auto's DPI, 100 .. 200 in 10 DPI steps, 150 (the default) at the centre;
                its text by the value (plugin); right above Reset and Reboot (user 2026-12-08) -->
+          <checkbox id="2062" action="2060" model="2061" text="Rotary-Only Input (No Touch)"/>
+          <checkbox id="2065" action="2063" model="2064" text="Invert rotary direction *"/>
           <gauge action="1105" id="1104" model="1107" textModel="1106"/>
           <button id="826" action="716" model="753" text="Reset"/>
           <button id="86" action="80" model="82" text="Reboot"/>

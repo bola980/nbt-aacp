@@ -1,0 +1,155 @@
+NBT-AAD patch: rotary-only input descriptor (NBT_INPUT_ROTARY_ONLY=1 omits the TouchScreen from channel 7; experimental, car-unvalidated).
+Upstream: https://github.com/Sq00ky/Supra-iDrive6-Android-Auto commit 41975f2 (PolyForm Noncommercial 1.0.0).
+
+diff --git a/milestone-7/src/aa_session.cpp b/milestone-7/src/aa_session.cpp
+index ff74bcc..e2a62b5 100644
+--- a/milestone-7/src/aa_session.cpp
++++ b/milestone-7/src/aa_session.cpp
+@@ -841,6 +841,7 @@ bool AASession::sendServiceDiscoveryResponse() {
+         dropSdrChannels(sdr);
+         retypeGuidanceSink(sdr);
+         addSystemAudioSink(sdr);
++        patchInputConfig(sdr);
+                  plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
+     } else {
+@@ -850,6 +851,7 @@ bool AASession::sendServiceDiscoveryResponse() {
+         dropSdrChannels(sdr);
+         retypeGuidanceSink(sdr);
+         addSystemAudioSink(sdr);
++        patchInputConfig(sdr);
+                  plain_sdr.insert(plain_sdr.end(), sdr.begin(), sdr.end());
+     }
+diff --git a/milestone-7/src/sdr_builder.cpp b/milestone-7/src/sdr_builder.cpp
+index d7bf182..9f78950 100644
+--- a/milestone-7/src/sdr_builder.cpp
++++ b/milestone-7/src/sdr_builder.cpp
+@@ -171,6 +171,110 @@ int dropSdrChannels(std::vector<uint8_t>& sdr) {
+     return removed;
+ }
+ 
++namespace {
++
++// Skips one field value at p[pos] (wire type wt); false on a parse error.
++bool skipInputValue(const uint8_t* p, size_t n, size_t& pos, int wt) {
++    if (wt == 0) { uint64_t x; return getVarint(p, n, pos, x); }
++    if (wt == 2) { uint64_t l; if (!getVarint(p, n, pos, l) || l > n - pos) return false; pos += (size_t)l; return true; }
++    if (wt == 5) { if (n - pos < 4) return false; pos += 4; return true; }
++    if (wt == 1) { if (n - pos < 8) return false; pos += 8; return true; }
++    return false;
++}
++
++// Copies an InputSource message dropping field 2 (TouchScreen).
++bool stripTouchscreen(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& dropped) {
++    dropped = false;
++    size_t pos = 0;
++    while (pos < n) {
++        const size_t start = pos;
++        uint64_t key;
++        if (!getVarint(p, n, pos, key)) return false;
++        const int f = (int)(key >> 3), wt = (int)(key & 7);
++        if (!skipInputValue(p, n, pos, wt)) return false;
++        if (f == 2 && wt == 2) { dropped = true; continue; }
++        out.insert(out.end(), p + start, p + pos);
++    }
++    return true;
++}
++
++// Copies a ChannelDescriptor; channel 7's input source (field 4) loses its TouchScreen.
++bool rebuildInputChannel(const uint8_t* p, size_t n, std::vector<uint8_t>& out, bool& changed) {
++    changed = false;
++    uint64_t cid = 0;
++    bool haveId = false;
++    size_t pos = 0;
++    while (pos < n) {
++        uint64_t key;
++        if (!getVarint(p, n, pos, key)) return false;
++        const int f = (int)(key >> 3), wt = (int)(key & 7);
++        if (f == 1 && wt == 0) { if (!getVarint(p, n, pos, cid)) return false; haveId = true; }
++        else if (!skipInputValue(p, n, pos, wt)) return false;
++    }
++    pos = 0;
++    while (pos < n) {
++        const size_t start = pos;
++        uint64_t key;
++        if (!getVarint(p, n, pos, key)) return false;
++        const int f = (int)(key >> 3), wt = (int)(key & 7);
++        const size_t valStart = pos;
++        if (!skipInputValue(p, n, pos, wt)) return false;
++        if (haveId && cid == 7 && f == 4 && wt == 2) {
++            size_t q = valStart;
++            uint64_t l = 0;
++            if (!getVarint(p, n, q, l) || q + l != pos) return false;
++            std::vector<uint8_t> sub;
++            bool dropped = false;
++            if (!stripTouchscreen(p + q, (size_t)l, sub, dropped)) return false;
++            if (dropped) {
++                putLen(out, 4, sub.empty() ? NULL : &sub[0], sub.size());
++                changed = true;
++                continue;
++            }
++        }
++        out.insert(out.end(), p + start, p + pos);
++    }
++    return true;
++}
++
++} // namespace
++
++bool patchInputConfig(std::vector<uint8_t>& sdr) {
++    const char* e = getenv("NBT_INPUT_ROTARY_ONLY");
++    if (!e || strcmp(e, "1") != 0 || sdr.empty()) return false;
++    std::vector<uint8_t> out;
++    const size_t n = sdr.size();
++    size_t pos = 0;
++    bool changed = false;
++    while (pos < n) {
++        const size_t start = pos;
++        uint64_t key;
++        if (!getVarint(&sdr[0], n, pos, key)) return false;
++        const int f = (int)(key >> 3), wt = (int)(key & 7);
++        const size_t valStart = pos;
++        if (!skipInputValue(&sdr[0], n, pos, wt)) return false;
++        if (f == 1 && wt == 2) {
++            size_t q = valStart;
++            uint64_t l = 0;
++            if (!getVarint(&sdr[0], n, q, l) || q + l != pos) return false;
++            std::vector<uint8_t> sub;
++            bool chChanged = false;
++            if (!rebuildInputChannel(&sdr[0] + q, (size_t)l, sub, chChanged)) return false;
++            if (chChanged) {
++                putLen(out, 1, sub.empty() ? NULL : &sub[0], sub.size());
++                changed = true;
++                continue;
++            }
++        }
++        out.insert(out.end(), &sdr[0] + start, &sdr[0] + pos);
++    }
++    if (changed) {
++        printf("[SDR] rotary-only input: TouchScreen omitted from channel 7 (NBT_INPUT_ROTARY_ONLY=1)\n");
++        sdr.swap(out);
++    }
++    return changed;
++}
++
+ int addSystemAudioSink(std::vector<uint8_t>& sdr) {
+     int f = nbt::envFlag("NBT_SYSTEM_SINK");
+     bool on = (f < 0) ? nbt::browserAudioEnabled() : (f == 1);
+diff --git a/milestone-7/src/sdr_builder.hpp b/milestone-7/src/sdr_builder.hpp
+index aa38e95..8f9d8e9 100644
+--- a/milestone-7/src/sdr_builder.hpp
++++ b/milestone-7/src/sdr_builder.hpp
+@@ -44,6 +44,14 @@ bool patchTouchConfig(std::vector<uint8_t>& sdr);
+ // Returns the number of descriptors removed (prints what it did).
+ int dropSdrChannels(std::vector<uint8_t>& sdr);
+ 
++// Rotary-only input (experimental, car-unvalidated): with NBT_INPUT_ROTARY_ONLY=1, rebuilds input
++// channel 7 omitting the TouchScreen submessage (input source field 2), keeping the packed keycodes
++// (HOME/BACK/CALL, DPAD, SEARCH, steering 87/88, rotary 65536..65543), the touchpad field and every
++// other channel byte for byte, so apps stop stranding rotary focus on touch-only targets (Spotify
++// search on non-touch NBT screens). Default off: the descriptor is byte-identical to upstream.
++// Returns true when the descriptor changed.
++bool patchInputConfig(std::vector<uint8_t>& sdr);
++
+ // NBT_GUIDANCE_BT=1 (experiment, off by default): declare the channel 8 audio sink as SYSTEM_AUDIO instead of
+ // GUIDANCE. With no guidance sink (and no media sink in Bluetooth mode) the phone may mix nav prompts into its
+ // own audio, which already plays over Bluetooth A2DP. Never in browser audio mode (ch 8 is its guidance stream and
