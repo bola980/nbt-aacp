@@ -28,6 +28,7 @@
 #include "pdc_state.hpp"
 #include "vehicle_feed.hpp"
 #include "dr_page.hpp"
+#include "hud_route.hpp"
 #include "oe_probe.hpp"
 #include "oe_audio_probe.hpp"
 #include "../wifi/vin7.h"
@@ -366,7 +367,7 @@ const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // wireless options while wireless is off
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
 const Greyed kGreyed[]={{845,kFlagBtOn,true},{1133,kFlagNavOff,true},{2000,kFlagNavOff,true},{2003,kFlagNavOff,true},
-                        {2006,kFlagNavOff,true},{2009,kFlagNavOff,true},{2009,kFlagWaze,false},{2012,kFlagNavOff,true},
+                        {2006,kFlagNavOff,true},{2099,kFlagNavOff,true},{2009,kFlagNavOff,true},{2009,kFlagWaze,false},{2012,kFlagNavOff,true},
                         {3100,kFlagCarGps,false},{3203,kFlagWifiOff,true},{3206,kFlagWifiOff,true}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The selection pages (user 2026-12-06): a row in Advanced, its text by the choice ("Driver side: Automatic"), opens a
@@ -383,14 +384,17 @@ const char* const kSchemeValues[]={"auto","day","night"};                       
 const char* const kOverlayValues[]={"right","left"};                                // nbt_decoder: the trip box
 const char* const kAudioSourceValues[]={"f3","f6"};                                 // native_service (audio_source_f6)
 const char* const kSpeedValues[]={"off","both","cluster","hud"};                    // nbt_cluster: where the speed sign shows
+const char* const kHudRouteValues[]={"both","hud","cluster"};                      // hud.on 4th word; cluster = no hud.on
 const Choice kChoices[]={{"open-on-connect","Open when connected",3,1,917,920,912,81,kOpenValues},
                          {"drive-side","Driver side",3,0,968,971,963,93,kSideValues},
                          {"color-scheme","Color scheme",3,0,981,984,976,96,kSchemeValues},
                          {"decoder.altoverlay","Trip / Vehicle overlay",2,0,1018,1020,1013,140,kOverlayValues},
                          {"audio-source","Audio source",2,0,1126,1128,1120,192,kAudioSourceValues},
-                         {"decoder.speedlimit","Phone map speed limit",4,0,2022,2026,2011,198,kSpeedValues}};
+                         {"decoder.speedlimit","Phone map speed limit",4,0,2022,2026,2011,198,kSpeedValues},
+                         {"hud.on","Navigation arrows",3,2,2100,2103,2106,210,kHudRouteValues}};
 const int kChoiceCount=sizeof(kChoices)/sizeof(kChoices[0]);
-const int kChoiceSlots=3+3+3+2+2+4;
+const int kChoiceSlots=3+3+3+2+2+4+3;
+const int kHudRouteChoice=6;
 const int kSpeedChoice=5;   // its index in kChoices
 // "Audio source" (Advanced, 2026-12-13; page 57): F3 (iDrive's Online Entertainment 1, input_multich_0, the default)
 // or F6 (Online Entertainment 2, input_stereo_1, as until 2026-12-06), so a car without sound on F3 can try F6.
@@ -442,6 +446,8 @@ Choice dpiChoice() {
 }
 int choiceGet(const Choice& c) {
     char path[128];pkgPath(c.file,path,sizeof(path));
+    if(&c==&kChoices[kHudRouteChoice]){char b[128]={0};const int fd=open(path,O_RDONLY);
+        if(fd<0)return 2;const int n=read(fd,b,sizeof(b)-1);close(fd);return hudroute::get(n>0?b:"");}
     char b[16]={0};const int fd=open(path,O_RDONLY);
     if(fd<0)return c.def;
     read(fd,b,sizeof(b)-1);close(fd);
@@ -450,6 +456,11 @@ int choiceGet(const Choice& c) {
 }
 void choiceSet(const Choice& c,int i) {
     char path[128];pkgPath(c.file,path,sizeof(path));
+    if(&c==&kChoices[kHudRouteChoice]){char b[128]={0};const int fd0=open(path,O_RDONLY);
+        if(fd0>=0){read(fd0,b,sizeof(b)-1);close(fd0);}
+        char out[160];if(!hudroute::set(b,i,out,sizeof(out))){unlink(path);return;}
+        const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);if(fd<0)return;
+        if(write(fd,out,strlen(out))!=(ssize_t)strlen(out)){}close(fd);return;}
     if(i==c.def){unlink(path);return;}
     const int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd<0)return;

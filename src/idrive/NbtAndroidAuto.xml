@@ -152,6 +152,11 @@
       <raAction id="2060"/>
       <raAction id="2063"/>
       <raAction id="2066"/>
+      <!-- Navigation arrows routing (build4): page 63, Both/HUD only/Cluster only, hud.on 4th word -->
+      <hmiAction id="2098" target="63"/>
+      <raAction id="2100"/>
+      <raAction id="2101"/>
+      <raAction id="2102"/>
       <!-- "Android Auto DPI" (Advanced, user 2026-12-08): a gauge as Audio gain's; the plugin writes
            interface-dpi in the package (none for boot.sh's DPI) and the row's text, and during an Android Auto session
            has native_service connect the phone again -->
@@ -255,6 +260,9 @@
       <textIdModel id="2011" textId="198" preinst="false"/>
       <textIdModel id="2015" textId="202" preinst="false"/>
       <textIdModel id="2017" textId="203" preinst="false"/>
+      <textIdModel id="2106" textId="212" preinst="false"/>
+      <textIdModel id="2107" textId="213" preinst="false"/>
+      <textIdModel id="2109" textId="214" preinst="false"/>
       <textIdModel id="912" textId="82" preinst="false"/>
       <textIdModel id="913" textId="105" preinst="false"/>
       <!-- "Audio gain": the gauge's text ("Audio gain: +3 dB", texts 175 .. 191, plugin) and its value in dB, as the stock
@@ -319,6 +327,9 @@
       <raBoolModel id="2061"/>
       <raBoolModel id="2064"/>
       <raBoolModel id="2067"/>
+      <raBoolModel id="2103"/>
+      <raBoolModel id="2104"/>
+      <raBoolModel id="2105"/>
       <raBoolModel id="2702"/>
       <raBoolModel id="786"/>
       <raBoolModel id="1020"/>
@@ -453,6 +464,7 @@
           <checkbox id="1133" action="1134" model="1135" text="Show Waze arrows from the CarPlay picture"/>
           <!-- the 6WB's HUD (82/02); greyed out while the arrows are off (plugin) -->
           <checkbox id="2012" action="2013" model="2014" text="Show navigation in the 6WB Head-Up Display *"/>
+          <button id="2099" action="2098" model="2106" text="Navigation arrows *: Cluster only"/>
           <!-- a 6WA whose BMW navigation uses 0x04/0x05, 0x0C, 0x10, 0x0D; greyed out while the arrows are off -->
           <checkbox id="2000" action="2001" model="2002" text="6WA: layout with distance and street *"/>
           <!-- a 6WA's lane row; greyed out while the arrows are off (plugin) -->
@@ -551,6 +563,14 @@
           <radiobutton id="2019" action="2023" model="2027" text="Cluster and HUD"/>
           <radiobutton id="2020" action="2024" model="2028" text="Cluster only"/>
           <radiobutton id="2021" action="2025" model="2029" text="HUD only"/>
+        </components>
+      </hmiState>
+      <hmiState id="63" parentId="58" textModel="2107" text="Navigation arrows">
+        <components>
+          <label id="2108" model="2109" text="Navigation arrows (applies after reboot)"><properties><property id="1" value="false"/><property id="2" value="false"/></properties></label>
+          <radiobutton id="2090" action="2100" model="2103" text="Cluster and HUD"/>
+          <radiobutton id="2091" action="2101" model="2104" text="HUD only"/>
+          <radiobutton id="2092" action="2102" model="2105" text="Cluster only"/>
         </components>
       </hmiState>
       <!-- the audio source (2026-12-13): radiobuttons as the other selection pages -->

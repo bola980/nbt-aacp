@@ -100,6 +100,7 @@
 // Environment: NBT_MOST_ROLE / NBT_MOST_MAJOR / NBT_MOST_MINOR, NBT_DSI_LIB, NBT_KNOB_INST, NBT_KNOB_CCS_INST,
 //              NBT_KNOB_INVERT=1, NBT_KEY_<MENU|BACK|OPTIONS|COM|MEDIA|NAV|MAP>=keycode (0 = keep for iDrive)
 #include "most/client.hpp"
+#include "volume_gate.hpp"
 #include "kombi_list.hpp"
 #include "car/ccs_config.hpp"
 #include "car/ccs_input.hpp"
@@ -1420,6 +1421,7 @@ const char* const kSiriMicOk = "/fs/ram3/nbt-cp-siri-mic-ok";
 const char* const kSiriScenario = "AmxServerRecognition";
 bool g_siriPrepro = true;
 volatile bool g_bmwMicBusy = false;   // MOST thread writes: a telephone connection in the table
+volatile long long g_bmwMicBusyAt = -100000;  // last table refresh showing it (volume gate expiry)
 bool isBmwMicConnection(unsigned id) {   // a telephone, eCall, telematics or voice interaction connection
     switch (id) {
     case 0x093: case 0x163: case 0x090: case 0x160: case 0x015: case 0x048: case 0x065: case 0x1e0: case 0x1e6:
@@ -2460,6 +2462,7 @@ void onSource(const nbt::most::View& m, void*) {
         printf("\n");
     }
     g_bmwMicBusy = micBusy;
+    if (micBusy) g_bmwMicBusyAt = nowMs();
     voiceSourceState(aux, other, m);
     callState(call, interrupting);
     if (s == g_lastSource) return;                        // the same status once per receiver
@@ -2810,18 +2813,19 @@ void onVolume(const nbt::most::View& m, void*) {
     else if (level > 0) g_muted = false;
     // Only show the popup in response to user volume controls (knob, mute, wheel +/-); ignore unsolicited
     // C08 broadcasts that the audio master sends on source switches or prompt/call transitions.
-    // Real volume steps arrive within ~150 ms; 100F sends a revert C08 (01 00 entertainment) ~500 ms after
-    // telephone volume adjustments (car 2026-12-09), so keep the post-key window tight (350 ms) and suppress
-    // entertainment (kind 0) C08 while a telephone call is active or right after a telephone volume step.
-    const bool userVol = (now - g_volKeyAt < 350) || (now - g_muteKeyAt < 600) ||
-                         (g_volKnobHeld && now - g_volKnobHeldAt < 10000) ||
-                         (g_volWheelHeld && now - g_volWheelHeldAt < 10000);
-    if (!userVol) {
+    // 100F sends a revert C08 (01 00 entertainment) ~500 ms after telephone volume adjustments (car
+    // 2026-12-09); the telephone guard in volume_gate.hpp suppresses it. Window widened 350 -> 900 ms
+    // (F16 2026-12-17: volume worked, bar never showed on two bases; late C08 suspected, log pending).
+    const volgate::Out gate = volgate::decide({now, g_volKeyAt, g_muteKeyAt, g_volKnobHeldAt, g_volWheelHeldAt,
+                                                g_telVolAt, g_bmwMicBusyAt, g_volKnobHeld, g_volWheelHeld,
+                                                g_bmwMicBusy, kind});
+    if (gate == volgate::kNoKey) {
         if (++ignored <= 20)
-            printf("[Volume] %u of %u (%02x %02x: ignored, no volume key)\n", level, max, m.data[0], kind);
+            printf("[Volume] %u of %u (%02x %02x: ignored, no volume key, %lld ms after key)\n", level, max,
+                   m.data[0], kind, now - g_volKeyAt);
         return;
     }
-    if (kind == 0 && (g_bmwMicBusy || now - g_telVolAt < 1500)) {
+    if (gate == volgate::kDuringCall) {
         if (++ignored <= 40)
             printf("[Volume] %u of %u (%02x %02x: ignored, entertainment during call)\n", level, max, m.data[0], kind);
         return;

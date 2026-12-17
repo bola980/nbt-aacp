@@ -252,6 +252,11 @@ ENGLISH = {
     204: 'Dead reckoning',
     205: 'Reset dead reckoning learning',
     206: 'Reset dead reckoning learning?',
+    210: 'Navigation arrows *: Cluster and HUD',
+    211: 'Navigation arrows *: HUD only',
+    212: 'Navigation arrows *: Cluster only',
+    213: 'Navigation arrows',
+    214: 'Navigation arrows (applies after reboot)',
 }
 # The forwarded buttons' row in Advanced (user 2026-12-06; renamed 2026-12-08): 113 + mask, mask 1 MEDIA, 2 TEL,
 # 4 NAV (aa_entry_plugin.cpp kTxtRedirectFirst); its page's header on two grey lines, 121 and 122
