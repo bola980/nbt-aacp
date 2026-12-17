@@ -226,6 +226,13 @@ unsigned holdText(unsigned text) {
 //       icon in CarPlay / Android Auto presses favourite 8 instead of MENU), [x] Restore audio source when disconnected
 //       (no restore-source-off), [ ] Hide CarPlay / Android Auto picture (debug) (decoder.debuginteraction:
 //       nbt_decoder keeps the picture hidden, so iDrive's behaviour on our pages can be watched; 2026-11-28),
+//       [ ] US speed limit sign (hud-us-sign-on: nbt_cluster draws the phone map's limit as a US MUTCD rectangle
+//       instead of the European ring, live; the reader still only reads the ring sign, so this changes the drawing,
+//       not the detection), [ ] Waze alert icons by type (hud-alert-icons-on: a classified alert, the speed-limit
+//       file's optional alert_kind word, draws as its police / radar / construction / closed-lane icon instead of the
+//       yellow triangle, live; no writer classifies alerts yet, so an unclassified alert keeps the triangle),
+//       [ ] 3D navigation arrows (hud-3d-arrows-on: our own cluster / HUD maneuver arrow as a 3D perspective slab,
+//       live; BMW's own shapes still win where they load; all three greyed out while the arrows are off),
 //       Android Auto DPI: 100 .. 200 (a gauge, see kDpi; interface-dpi; boot.sh's DPI = no file; a change reconnects a
 //       running Android Auto session), Reset -> page 44: Yes / No (removes every flag and selection file, then both go
 //       back to page 42), Reboot (pages 33 / 34)
@@ -304,7 +311,8 @@ enum Flag { kFlagGate, kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFl
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagBmwFav8, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBackOff, kFlagPromptsMute, kFlagNavOff, kFlagWaze, kFlagF15Hud, kFlagHudLanes, kFlagStreetName,
-            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa, kFlagRotaryOnly, kFlagAaRotaryInvert, kFlagMicPrepro, kFlags };
+            kFlag500mA, kFlagMini, kFlagHud6wb, kFlagCarGps, kFlagWifiOff, kFlagOnboardOn, kFlagWifiAa, kFlagRotaryOnly, kFlagAaRotaryInvert, kFlagMicPrepro,
+            kFlagUsSign, kFlagAlertIcons, kFlag3dArrows, kFlags };
 const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -312,7 +320,8 @@ const char* const kFlagFile[kFlags]={"gate-on","split800","hold-back-off","panel
                                      "voice-off","media-to-phone","session-logs","resume-back-off",
                                      "prompts-mute","cluster-nav-off","decoder.screennav","cluster-f15-hud",
                                      "hud-lanes","nav-street-name","carplay.500ma",
-                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa","rotary-only-on","aa-rotary-invert-on","mic-prepro-on"};
+                                     "mini-screen","hud.on","car-gps-on","wifi.off","wifi-onboard.on","wifi-aa","rotary-only-on","aa-rotary-invert-on","mic-prepro-on",
+                                     "hud-us-sign-on","hud-alert-icons-on","hud-3d-arrows-on"};
 // the files "Reset values" removes besides kFlagFile (older settings; maintain-bt-off: Maintain Bluetooth until
 // 2026-12-03, when it was on by default; call-to-carplay: "CALL to CarPlay when BT off" until 2026-12-03;
 // decoder.panelpage2: the overlay's "Vehicle" page kept by the cluster's overlay menu, nbt_knob;
@@ -358,7 +367,8 @@ const Box kBoxes[]={{702,790,kFlagGate,false},{711,792,kFlagSplit,false},{712,79
                     {2601,2602,kFlag500mA,true},{2701,2702,kFlagMini,true},
                     {2013,2014,kFlagHud6wb,true},{3001,3002,kFlagCarGps,true},{3201,3202,kFlagWifiOff,false},
                     {3204,3205,kFlagOnboardOn,true},{3207,3208,kFlagWifiAa,true},
-                    {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagAaRotaryInvert,true},{2066,2067,kFlagMicPrepro,true}};
+                    {2060,2061,kFlagRotaryOnly,true},{2063,2064,kFlagAaRotaryInvert,true},{2066,2067,kFlagMicPrepro,true},
+                    {2069,2070,kFlagUsSign,true},{2072,2073,kFlagAlertIcons,true},{2075,2076,kFlag3dArrows,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // checkboxes greyed out while another flag is there (set) or not (!set): "Steering wheel button shows Favourites first"
 // while Bluetooth is kept (the CarPlay-only call mode only), the Waze arrows and the arrows' options while the cluster /
@@ -367,7 +377,8 @@ const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
 const Greyed kGreyed[]={{845,kFlagBtOn,true},{1133,kFlagNavOff,true},{2000,kFlagNavOff,true},{2003,kFlagNavOff,true},
                         {2006,kFlagNavOff,true},{2009,kFlagNavOff,true},{2009,kFlagWaze,false},{2012,kFlagNavOff,true},
-                        {3100,kFlagCarGps,false},{3203,kFlagWifiOff,true},{3206,kFlagWifiOff,true}};
+                        {3100,kFlagCarGps,false},{3203,kFlagWifiOff,true},{3206,kFlagWifiOff,true},
+                        {2071,kFlagNavOff,true},{2074,kFlagNavOff,true},{2077,kFlagNavOff,true}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The selection pages (user 2026-12-06): a row in Advanced, its text by the choice ("Driver side: Automatic"), opens a
 // page of radiobuttons (iDrive's one-of-many look: a checkmark, no box; the checkbox class underneath, so the plugin
